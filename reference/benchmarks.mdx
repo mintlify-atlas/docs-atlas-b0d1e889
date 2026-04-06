@@ -1,0 +1,173 @@
+---
+title: "Benchmarks"
+description: "Performance comparisons between Mediator and MediatR across request dispatch, notifications, streaming, and cold start scenarios."
+---
+
+Mediator is designed to be fast by default. Because the implementation is source-generated, the compiler can produce **monomorphized** dispatch methods per message type, eliminating runtime reflection, dictionary lookups, and interface indirection for the hot path.
+
+All benchmarks below were measured with [BenchmarkDotNet](https://benchmarkdotnet.org/) on an AMD Ryzen 5 5600X running .NET 8 on Windows 11.
+
+<Note>
+  The biggest performance gains come from using **`Singleton` lifetime** combined with the **concrete `Mediator` class** (rather than the `IMediator` interface). Singleton eliminates per-call handler resolution overhead; the concrete class enables monomorphized dispatch.
+</Note>
+
+---
+
+## Benchmark parameters
+
+| Parameter | Values |
+|---|---|
+| `ServiceLifetime` | `Singleton`, `Scoped`, `Transient` |
+| `Project type` | Small (~10 messages), Large (~700 messages) |
+| `CachingMode` | `Eager`, `Lazy` |
+
+**Benchmark categories:**
+
+| Category | Description |
+|---|---|
+| `ColdStart` | Resolve `IMediator` from `IServiceProvider` **and** send a single request |
+| `Request` | Send a single request (mediator already resolved) |
+| `Notification` | Publish a single notification to one handler |
+| `StreamRequest` | Stream a single request yielding 3 responses |
+
+**Naming convention:**
+
+| Suffix | What it measures |
+|---|---|
+| `_Baseline` | Direct method call into the handler class — theoretical minimum |
+| `_Mediator` | Concrete generated `Mediator` class |
+| `_IMediator` | Dispatch through the `IMediator` interface |
+| `_MediatR` | [MediatR](https://github.com/jbogard/MediatR) library |
+
+---
+
+## Summary: Singleton lifetime (small project)
+
+The table below shows the most important numbers — `Singleton` lifetime with a small project (~10 messages):
+
+| Scenario | Mediator (concrete) | Mediator (IMediator) | MediatR | Speedup (concrete) |
+|---|---|---|---|---|
+| Request dispatch | ~2.1 ns | ~12.6 ns | ~91.7 ns | **43× faster** |
+| Notification | ~12.3 ns | ~16.8 ns | ~109.7 ns | **8.9× faster** |
+| StreamRequest | ~89.2 ns | ~93.4 ns | ~333.7 ns | **3.7× faster** |
+| ColdStart | ~21.5 ns | ~21.5 ns | ~102.2 ns | **4.8× faster** |
+
+<Note>
+  In `Singleton` mode, Mediator produces **zero allocations** on the steady-state request path. MediatR allocates 240 B per request regardless of lifetime.
+</Note>
+
+---
+
+## Request dispatch
+
+**Singleton / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `Request_Mediator` | 2.09 ns | 43.9× faster | 0 B |
+| `Request_IMediator` | 12.6 ns | 7.3× faster | 0 B |
+| `Request_MediatR` | 91.7 ns | baseline | 240 B |
+
+**Singleton / Large project (~700 messages):**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `Request_Mediator` | 4.5 ns | 21.8× faster | 0 B |
+| `Request_IMediator` | 23.8 ns | 4.2× faster | 0 B |
+| `Request_MediatR` | 99.1 ns | baseline | 240 B |
+
+**Scoped / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `Request_Mediator` | 59.3 ns | 1.55× faster | 64 B |
+| `Request_IMediator` | 69.5 ns | 1.32× faster | 64 B |
+| `Request_MediatR` | 91.8 ns | baseline | 240 B |
+
+---
+
+## Cold start
+
+Cold start measures resolving the mediator from the container **and** sending one request — the scenario most relevant for serverless functions and Native AOT applications.
+
+**Singleton / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `ColdStart_IMediator` | 21.5 ns | 4.76× faster | 0 B |
+| `ColdStart_MediatR` | 102.2 ns | baseline | 240 B |
+
+**Singleton / Large project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `ColdStart_IMediator` | 33.1 ns | 3.19× faster | 0 B |
+| `ColdStart_MediatR` | 105.5 ns | baseline | 240 B |
+
+<Tip>
+  For cold start-sensitive workloads (serverless, edge, mobile), set `options.CachingMode = CachingMode.Lazy`. This defers handler initialization to first use rather than amortizing it across all handlers on first Mediator access.
+</Tip>
+
+---
+
+## Notifications
+
+**Singleton / Small project / ForeachAwait publisher:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `Notification_Mediator` | 12.3 ns | 8.91× faster | 0 B |
+| `Notification_IMediator` | 16.8 ns | 6.52× faster | 0 B |
+| `Notification_MediatR` | 109.7 ns | baseline | 288 B |
+
+**Scoped / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `Notification_Mediator` | 45.4 ns | 1.84× faster | 0 B |
+| `Notification_IMediator` | 50.5 ns | 1.65× faster | 0 B |
+| `Notification_MediatR` | 83.4 ns | baseline | 288 B |
+
+---
+
+## Streaming requests
+
+**Singleton / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `StreamRequest_Mediator` | 89.2 ns | 3.74× faster | 88 B |
+| `StreamRequest_IMediator` | 93.4 ns | 3.57× faster | 88 B |
+| `StreamRequest_MediatR` | 333.7 ns | baseline | 528 B |
+
+**Scoped / Small project:**
+
+| Method | Mean | Ratio | Allocated |
+|---|---|---|---|
+| `StreamRequest_Mediator` | 148.9 ns | 2.19× faster | 152 B |
+| `StreamRequest_IMediator` | 150.3 ns | 2.17× faster | 152 B |
+| `StreamRequest_MediatR` | 325.6 ns | baseline | 528 B |
+
+---
+
+## Key takeaways
+
+- **Concrete `Mediator` class always outperforms `IMediator`** because method dispatch is monomorphized — the JIT generates a specialized version per `TMessage`/`TResponse` pair, with no virtual call overhead.
+- **`Singleton` lifetime is the highest-performance configuration.** Handler instances are reused across calls, eliminating per-call DI resolution and allocation.
+- **Zero allocations on the steady-state path** are achievable with `Singleton` lifetime for non-streaming request and notification dispatch.
+- **Scoped and Transient lifetimes are still 1.3–2.3× faster** than MediatR in most scenarios, with significantly fewer allocations.
+- **Streaming** is 2–5× faster than MediatR across all lifetimes.
+
+---
+
+## Running the benchmarks yourself
+
+The full benchmark suite lives alongside the library source:
+
+Browse the [benchmarks directory](https://github.com/martinothamar/Mediator/tree/main/benchmarks) on GitHub.
+
+To run locally:
+
+```bash
+dotnet run -c Release --project benchmarks/Mediator.Benchmarks/
+```

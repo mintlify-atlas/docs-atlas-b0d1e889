@@ -1,0 +1,252 @@
+---
+title: "Mediator options"
+description: "Configure the source generator and runtime behavior using MediatorOptions — via the AddMediator delegate or the assembly-level attribute."
+---
+
+Mediator exposes all configuration through a single `MediatorOptions` object. Because options are consumed during source generation (at compile time), all values must be compile-time constants.
+
+There are two ways to supply them:
+
+- **`AddMediator` delegate** — full option set, including array-typed properties
+- **`[assembly: MediatorOptions(...)]` attribute** — subset of options supported as attribute parameters (no arrays)
+
+<Note>
+  Configuration values are read by the source generator during compilation. They must be compile-time constants — no runtime expressions, variables, or computed values.
+</Note>
+
+## Configuration methods
+
+<Tabs>
+  <Tab title="AddMediator delegate">
+    Pass a delegate to `AddMediator` to configure all available options:
+
+    ```csharp
+    services.AddMediator((MediatorOptions options) =>
+    {
+        options.Namespace = "SimpleConsole.Mediator";
+        options.ServiceLifetime = ServiceLifetime.Singleton;
+        // Only available from v3:
+        options.GenerateTypesAsInternal = true;
+        options.NotificationPublisherType = typeof(Mediator.ForeachAwaitPublisher);
+        options.Assemblies = [typeof(MyAssemblyMarker)];
+        options.Types = [typeof(IModuleMarker)];
+        options.PipelineBehaviors = [typeof(ValidationBehavior<,>)];
+        options.StreamPipelineBehaviors = [];
+        // Only available from v3.1:
+        options.CachingMode = CachingMode.Eager;
+    });
+    ```
+  </Tab>
+  <Tab title="Assembly attribute">
+    Apply `MediatorOptions` as an assembly-level attribute in any file (typically `AssemblyInfo.cs` or `Program.cs`):
+
+    ```csharp
+    [assembly: MediatorOptions(
+        Namespace = "SimpleConsole.Mediator",
+        ServiceLifetime = ServiceLifetime.Singleton,
+        CachingMode = CachingMode.Eager
+    )]
+    ```
+
+    <Note>
+      `Assemblies`, `Types`, `PipelineBehaviors`, and `StreamPipelineBehaviors` are array types and are not valid C# attribute parameter types. They are only configurable through the `AddMediator` delegate.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Options reference
+
+### Namespace
+
+<ParamField path="Namespace" type="string" default="Mediator">
+  The namespace in which the generated `IMediator` implementation is placed. Change this if `Mediator` conflicts with another type in your project.
+
+  ```csharp
+  options.Namespace = "MyApp.Mediator";
+  ```
+</ParamField>
+
+### ServiceLifetime
+
+<ParamField path="ServiceLifetime" type="ServiceLifetime" default="Singleton">
+  The DI service lifetime for the mediator and all registered handlers. Accepted values: `Singleton`, `Scoped`, `Transient`.
+
+  ```csharp
+  options.ServiceLifetime = ServiceLifetime.Singleton;
+  ```
+
+  <Tip>
+    `Singleton` is strongly recommended for best performance. It minimizes allocations and allows generated handler wrappers to be cached for the lifetime of the application. See [Service lifetime](/configuration/service-lifetime) for a full comparison.
+  </Tip>
+</ParamField>
+
+### GenerateTypesAsInternal
+
+<ParamField path="GenerateTypesAsInternal" type="bool" default="false">
+  *(v3+)* When `true`, all generated types are emitted as `internal` instead of `public`. Useful when the generated code must not be exposed from a shared assembly (for example, in Blazor projects with linked assemblies).
+
+  ```csharp
+  options.GenerateTypesAsInternal = true;
+  ```
+
+  Assembly attribute equivalent: `GenerateTypesAsInternal = true`
+</ParamField>
+
+### NotificationPublisherType
+
+<ParamField path="NotificationPublisherType" type="Type" default="typeof(ForeachAwaitPublisher)">
+  The `INotificationPublisher` implementation used to dispatch notifications to their handlers. Built-in options: `ForeachAwaitPublisher` (default, sequential) and `TaskWhenAllPublisher` (parallel). You can also supply a custom implementation.
+
+  ```csharp
+  options.NotificationPublisherType = typeof(Mediator.TaskWhenAllPublisher);
+  ```
+
+  See [Notification publishers](/configuration/notification-publishers) for details on each built-in publisher and how to write a custom one.
+</ParamField>
+
+### Assemblies
+
+<ParamField path="Assemblies" type="Type[]">
+  The assemblies the source generator scans for message types and handlers. When omitted, all referenced assemblies are scanned — the same behavior as v2.
+
+  ```csharp
+  options.Assemblies = [typeof(MyAssemblyMarker)];
+  ```
+
+  <Note>
+    `Assemblies` is an array type and cannot be used in the assembly-level attribute. Configure it exclusively through the `AddMediator` delegate.
+  </Note>
+</ParamField>
+
+### Types
+
+<ParamField path="Types" type="Type[]">
+  Specific message types (requests, commands, queries, notifications, and their stream variants) to include for generation. Matching is assignability-based, so you can pass marker interfaces or abstract base classes to include entire hierarchies.
+
+  ```csharp
+  options.Types = [typeof(IModuleMarker)];
+  ```
+
+  <Note>
+    `Types` is an array type and cannot be used in the assembly-level attribute. Configure it exclusively through the `AddMediator` delegate.
+  </Note>
+</ParamField>
+
+### PipelineBehaviors
+
+<ParamField path="PipelineBehaviors" type="Type[]">
+  An ordered array of `IPipelineBehavior<,>` types that form the pipeline for request/command/query messages. The source generator emits explicit DI registrations for each type, which is required for Native AOT compatibility (open-generic DI registrations are not AOT-safe).
+
+  ```csharp
+  options.PipelineBehaviors = [
+      typeof(ValidationBehavior<,>),
+      typeof(ErrorLoggingBehavior<,>),
+  ];
+  ```
+
+  <Note>
+    `PipelineBehaviors` is an array type and cannot be used in the assembly-level attribute. Configure it exclusively through the `AddMediator` delegate. If you are not targeting Native AOT, you can still register behaviors manually via `services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(MyBehavior<,>))`.
+  </Note>
+</ParamField>
+
+### StreamPipelineBehaviors
+
+<ParamField path="StreamPipelineBehaviors" type="Type[]">
+  An ordered array of `IStreamPipelineBehavior<,>` types for the streaming pipeline. Follows the same AOT-safe registration pattern as `PipelineBehaviors`.
+
+  ```csharp
+  options.StreamPipelineBehaviors = [typeof(StreamLoggingBehavior<,>)];
+  ```
+
+  <Note>
+    `StreamPipelineBehaviors` is an array type and cannot be used in the assembly-level attribute.
+  </Note>
+</ParamField>
+
+### CachingMode
+
+<ParamField path="CachingMode" type="CachingMode" default="Eager">
+  *(v3.1+)* Controls when handler wrappers and internal lookup structures are initialized.
+
+  | Value | Behavior |
+  |---|---|
+  | `Eager` (default) | All handler wrappers are initialized on first mediator access. Best for long-running applications where startup cost is amortized across the lifetime of the process. |
+  | `Lazy` | Handler wrappers are initialized on-demand as each message type is first processed. Best for cold-start scenarios (serverless, Native AOT, edge) where minimizing initialization time matters. |
+
+  ```csharp
+  options.CachingMode = CachingMode.Lazy;
+  ```
+
+  Assembly attribute equivalent: `CachingMode = CachingMode.Lazy`
+</ParamField>
+
+## Telemetry options
+
+Telemetry options are nested under `options.Telemetry` when using the `AddMediator` delegate. When using the assembly attribute, they use flat prefixed names.
+
+<ParamField path="Telemetry.EnableMetrics" type="bool" default="false">
+  Enables metrics emission via `System.Diagnostics.Metrics`. Requires .NET 8+.
+
+  ```csharp
+  options.Telemetry.EnableMetrics = true;
+  ```
+
+  Assembly attribute equivalent: `TelemetryEnableMetrics = true`
+</ParamField>
+
+<ParamField path="Telemetry.MeterName" type="string">
+  Custom name for the `Meter` used when metrics are enabled. Defaults to a name derived from the generated mediator type.
+
+  ```csharp
+  options.Telemetry.MeterName = "MyApp.Mediator";
+  ```
+
+  Assembly attribute equivalent: `TelemetryMeterName = "MyApp.Mediator"`
+</ParamField>
+
+<ParamField path="Telemetry.EnableTracing" type="bool" default="false">
+  Enables distributed tracing via `System.Diagnostics.ActivitySource`. Requires `System.Diagnostics.DiagnosticSource` to be available in the target compilation.
+
+  ```csharp
+  options.Telemetry.EnableTracing = true;
+  ```
+
+  Assembly attribute equivalent: `TelemetryEnableTracing = true`
+</ParamField>
+
+<ParamField path="Telemetry.ActivitySourceName" type="string">
+  Custom name for the `ActivitySource` used when tracing is enabled.
+
+  ```csharp
+  options.Telemetry.ActivitySourceName = "MyApp.Mediator";
+  ```
+
+  Assembly attribute equivalent: `TelemetryActivitySourceName = "MyApp.Mediator"`
+</ParamField>
+
+<ParamField path="Telemetry.HistogramBuckets" type="double[]">
+  Optional custom bucket boundaries for the `messaging.process.duration` histogram. Only configurable through `MediatorOptions` — not available on the assembly attribute.
+
+  ```csharp
+  options.Telemetry.HistogramBuckets = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0];
+  ```
+</ParamField>
+
+See [Telemetry](/configuration/telemetry) for full details on what metrics and traces are emitted and how to wire them with the OpenTelemetry SDK.
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Service lifetime" icon="layer-group" href="/configuration/service-lifetime">
+    Compare Singleton, Scoped, and Transient lifetimes and their performance implications
+  </Card>
+  <Card title="Notification publishers" icon="bell" href="/configuration/notification-publishers">
+    Control how notifications are dispatched to multiple handlers
+  </Card>
+  <Card title="Telemetry" icon="chart-line" href="/configuration/telemetry">
+    Emit OpenTelemetry-compatible metrics and traces from Mediator
+  </Card>
+  <Card title="Benchmarks" icon="gauge-high" href="/reference/benchmarks">
+    Performance comparison across lifetimes, project sizes, and message types
+  </Card>
+</CardGroup>

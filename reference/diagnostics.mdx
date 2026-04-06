@@ -1,0 +1,92 @@
+---
+title: "Build-time diagnostics"
+description: "Compiler diagnostics emitted by the Mediator source generator to catch misconfiguration at build time rather than at runtime."
+---
+
+One of Mediator's core design goals is to surface configuration mistakes during development — not at runtime in production. Because the `Mediator.SourceGenerator` package runs at compile time, it can analyze your message and handler registrations and emit standard compiler diagnostics directly into your build output.
+
+These diagnostics appear as regular warnings or errors in Visual Studio, JetBrains Rider, and the `dotnet` CLI, and they participate in CI builds just like any other compiler diagnostic.
+
+---
+
+## Known diagnostics
+
+### Missing request handler
+
+**Category:** Warning
+
+**When emitted:** A message type implementing `IRequest<TResponse>`, `ICommand<TResponse>`, `IQuery<TResponse>`, or their streaming counterparts is discovered, but no corresponding handler is registered.
+
+**Effect:** The generated mediator code will throw `MissingMessageHandlerException` at runtime if the unhandled message type is dispatched. The warning lets you catch this gap before deployment.
+
+**Resolution:** Implement and register the appropriate handler interface for the message type.
+
+```csharp
+// This request has no handler → diagnostic is emitted
+public sealed record GetUserQuery(Guid Id) : IQuery<User>;
+
+// Fix: add a handler
+public sealed class GetUserQueryHandler : IQueryHandler<GetUserQuery, User>
+{
+    public ValueTask<User> Handle(GetUserQuery query, CancellationToken cancellationToken)
+    {
+        // ...
+    }
+}
+```
+
+---
+
+### Multiple request handlers found
+
+**Category:** Error / Warning
+
+**When emitted:** More than one handler is registered for the same request, command, or query type. Only one handler is permitted per non-notification message type.
+
+**Resolution:** Remove the duplicate handler or consolidate logic into a single handler.
+
+```csharp
+public sealed record Ping : IRequest<Pong>;
+
+// Handler 1 — OK on its own
+public sealed class PingHandler : IRequestHandler<Ping, Pong> { ... }
+
+// Handler 2 — causes "Multiple request handlers found" diagnostic
+public sealed class AnotherPingHandler : IRequestHandler<Ping, Pong> { ... }
+```
+
+<Note>
+  Multiple handlers **are** allowed for `INotification` message types. The "multiple handlers" diagnostic only applies to `IRequest`, `ICommand`, and `IQuery` types, where exactly one handler is expected.
+</Note>
+
+---
+
+## Viewing diagnostics in your IDE
+
+Diagnostics appear inline in your editor alongside any other compiler warnings or errors. To inspect the underlying generated code:
+
+**Visual Studio:** Navigate to `Project → Dependencies → Analyzers → Mediator.SourceGenerator → Mediator.SourceGenerator.MediatorGenerator`, then open `Mediator.g.cs`. You can also press `F12` on any generated symbol to jump directly to the generated source.
+
+**JetBrains Rider:** Generated files are visible under `External Sources` or by navigating to the implementation of `IMediator`.
+
+**dotnet CLI:** Run `dotnet build` — diagnostics are emitted to standard output with file and line information just like regular compiler messages.
+
+---
+
+## Reducing diagnostic noise
+
+<Tip>
+  Use `options.Assemblies` to tell the source generator exactly which assemblies to scan. When this option is omitted the generator scans **all** referenced assemblies, which can produce false-positive "missing handler" warnings for message types defined in third-party packages that are never meant to have handlers in your project.
+
+  ```csharp
+  services.AddMediator(options =>
+  {
+      // Only scan the assembly containing your domain types
+      options.Assemblies = [typeof(MyDomainMarker)];
+  });
+  ```
+
+  Scoping `Assemblies` also improves incremental build performance because the generator has a smaller surface area to analyze on each recompilation.
+</Tip>
+
+Similarly, `options.Types` lets you include only specific message types (or types assignable from a given marker interface), giving you precise control over what the generator considers part of your mediator surface.

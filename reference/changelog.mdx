@@ -1,0 +1,153 @@
+---
+title: "Changelog"
+description: "Version history and release notes for Mediator and Mediator.Abstractions NuGet packages."
+---
+
+Mediator follows [semantic versioning 2.0](https://semver.org/):
+
+- **Major** — breaking changes to the public API
+- **Minor** — new backward-compatible features
+- **Patch** — bug fixes
+
+The goal is a stable API that changes only for good reason. Fewer releases mean less patching for consumers.
+
+For a full list of releases and their associated tags, see the [GitHub Releases page](https://github.com/martinothamar/Mediator/releases).
+
+---
+
+## v3.1 (current pre-release)
+
+**Current version:** `3.1-rc` (release candidate)
+
+### New features
+
+**`CachingMode` option**
+
+Controls when handler wrappers and dispatch lookup tables are initialized.
+
+```csharp
+services.AddMediator(options =>
+{
+    // Default: initialize all handlers on first Mediator access
+    options.CachingMode = CachingMode.Eager;
+
+    // Alternative: initialize handlers on-demand as messages are processed
+    options.CachingMode = CachingMode.Lazy;
+});
+
+// Also available via assembly attribute
+[assembly: MediatorOptions(CachingMode = CachingMode.Eager)]
+```
+
+| Mode | Best for |
+|---|---|
+| `Eager` (default) | Long-running services where startup cost is amortized across many requests |
+| `Lazy` | Serverless functions, Native AOT, and mobile apps where cold start latency matters |
+
+---
+
+## v3.0
+
+### New features
+
+**`GenerateTypesAsInternal`**
+
+Makes all generated types `internal` instead of `public`, which is necessary for certain project topologies (for example, Blazor apps where generated types must not be visible across assembly boundaries).
+
+```csharp
+services.AddMediator(options =>
+{
+    options.GenerateTypesAsInternal = true;
+});
+```
+
+**`NotificationPublisherType`**
+
+Configures which `INotificationPublisher` implementation is used for notification dispatch. Two built-in options are provided:
+
+```csharp
+// Sequential dispatch (default)
+options.NotificationPublisherType = typeof(ForeachAwaitPublisher);
+
+// Parallel dispatch
+options.NotificationPublisherType = typeof(TaskWhenAllPublisher);
+```
+
+Custom implementations of `INotificationPublisher` are supported.
+
+**`Assemblies`**
+
+Scopes which assemblies the source generator scans for messages and handlers. Previously the generator always scanned all referenced assemblies (the v2 behavior, which is still the default when `Assemblies` is not set).
+
+```csharp
+services.AddMediator(options =>
+{
+    options.Assemblies = [typeof(MyDomainAssemblyMarker)];
+});
+```
+
+**`Types`**
+
+Includes specific message types (or all types assignable from a marker interface) regardless of the scanned assemblies.
+
+**`PipelineBehaviors` / `StreamPipelineBehaviors`**
+
+Ordered arrays of pipeline behavior types. The source generator emits explicit per-type DI registrations for these, replacing the open-generic DI registration approach. This is required for **full Native AOT support** — open-generic registrations rely on runtime reflection that is unavailable in AOT.
+
+```csharp
+services.AddMediator(options =>
+{
+    options.PipelineBehaviors = [typeof(ValidationBehavior<,>), typeof(LoggingBehavior<,>)];
+    options.StreamPipelineBehaviors = [typeof(StreamLoggingBehavior<,>)];
+});
+```
+
+**Improved Native AOT support**
+
+v3.0 eliminates all remaining reflection and runtime code-generation paths, making the library fully compatible with .NET Native AOT publishing. Handler discovery, DI registration, and dispatch are all performed at compile time by the source generator.
+
+---
+
+## v2.x
+
+Initial stable release of the core Mediator pattern implementation. Key characteristics:
+
+- `IMediator`, `ISender`, `IPublisher` interfaces
+- All message types: `IRequest`, `ICommand`, `IQuery`, `INotification` and their streaming counterparts (`IAsyncEnumerable`-based)
+- All handler types with corresponding `ValueTask`-based `Handle` methods
+- `IPipelineBehavior<TMessage, TResponse>` and `IStreamPipelineBehavior<TMessage, TResponse>`
+- Abstract base classes: `MessagePreProcessor`, `MessagePostProcessor`, `StreamMessagePreProcessor`, `StreamMessagePostProcessor`, `MessageExceptionHandler`
+- `ForeachAwaitPublisher` and `TaskWhenAllPublisher`
+- `MediatorOptionsAttribute` for compile-time configuration
+- `Namespace` and `ServiceLifetime` configuration options
+- Build-time diagnostics for missing and duplicate request handlers
+- Generator scans all referenced assemblies by default
+
+---
+
+## v1.x
+
+Initial release. Established the core API surface including:
+
+- Streaming support via `IAsyncEnumerable<T>` (`IStreamRequest`, `IStreamCommand`, `IStreamQuery` and their handlers)
+- Source generator approach for DI registration and mediator implementation
+- `ValueTask<T>` return types throughout (vs `Task<T>` in MediatR)
+- `MessageHandlerDelegate<TMessage, TResponse>` pipeline delegate (vs `RequestHandlerDelegate<TResponse>` in MediatR)
+
+---
+
+## Versioning policy
+
+```
+Major.Minor.Patch[-prerelease]
+```
+
+| Segment | When it changes |
+|---|---|
+| Major | Breaking public API changes |
+| Minor | New backward-compatible features |
+| Patch | Bug fixes |
+
+Pre-release labels (`-rc`, `-preview`, `-beta`) are used for versions that are functional and near-complete but not yet declared stable. The `version.json` in the repository uses [Nerdbank.GitVersioning](https://github.com/dotnet/Nerdbank.GitVersioning) with semver 2.0.
+
+The library intentionally maintains a **stable API** and introduces breaking changes only when there is a strong reason to do so.

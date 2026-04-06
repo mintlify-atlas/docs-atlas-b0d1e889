@@ -1,0 +1,107 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Mediator",
+  "projectDescription": "A high performance .NET implementation of the Mediator pattern using source generators, providing a MediatR-compatible API with zero-reflection dispatch and full Native AOT support.",
+  "theme": "luma",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/message-types",
+              "concepts/handler-types",
+              "concepts/pipeline-behaviors",
+              "concepts/notifications",
+              "concepts/streaming"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/mediator-options",
+              "configuration/service-lifetime",
+              "configuration/notification-publishers",
+              "configuration/telemetry"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/aspnet-core",
+              "guides/native-aot",
+              "guides/cqrs-pattern",
+              "guides/migrating-from-mediatr"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/api",
+              "reference/diagnostics",
+              "reference/benchmarks",
+              "reference/changelog"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Source generator-based implementation — no reflection at runtime",
+    "Full Native AOT support for serverless, mobile, and edge scenarios",
+    "Monomorphized Send/CreateStream methods per message type for peak throughput",
+    "Build-time diagnostics: missing or duplicate handlers caught at compile time",
+    "Configurable pipeline behaviors, pre/post processors, and exception handlers",
+    "Streaming support via IAsyncEnumerable for all message categories",
+    "OpenTelemetry-compatible metrics and tracing via System.Diagnostics APIs",
+    "CQRS-friendly message taxonomy: IRequest, ICommand, IQuery and stream variants",
+    "Polymorphic notification dispatch and open-generic handler registration",
+    "Singleton lifetime default yields near-zero-allocation hot paths"
+  ],
+  "publicApiSurface": [
+    "IMediator",
+    "ISender",
+    "IPublisher",
+    "IRequest<TResponse>",
+    "ICommand<TResponse>",
+    "IQuery<TResponse>",
+    "INotification",
+    "IStreamRequest<TResponse>",
+    "IStreamCommand<TResponse>",
+    "IStreamQuery<TResponse>",
+    "IRequestHandler<TRequest, TResponse>",
+    "ICommandHandler<TCommand, TResponse>",
+    "IQueryHandler<TQuery, TResponse>",
+    "INotificationHandler<TNotification>",
+    "IStreamRequestHandler<TRequest, TResponse>",
+    "IStreamCommandHandler<TCommand, TResponse>",
+    "IStreamQueryHandler<TQuery, TResponse>",
+    "IPipelineBehavior<TMessage, TResponse>",
+    "IStreamPipelineBehavior<TMessage, TResponse>",
+    "MessagePreProcessor<TMessage, TResponse>",
+    "MessagePostProcessor<TMessage, TResponse>",
+    "StreamMessagePreProcessor<TMessage, TResponse>",
+    "StreamMessagePostProcessor<TMessage, TResponse>",
+    "MessageExceptionHandler<TMessage, TResponse, TException>",
+    "INotificationPublisher",
+    "ForeachAwaitPublisher",
+    "TaskWhenAllPublisher",
+    "MediatorOptions",
+    "MediatorOptionsAttribute",
+    "services.AddMediator()"
+  ]
+}

@@ -1,0 +1,250 @@
+---
+title: "Migrating from MediatR"
+description: "Switch from MediatR to Mediator — a mostly mechanical migration with a few key API differences to know before you start."
+---
+
+Mediator's API is intentionally close to MediatR's. Most of the migration is a mechanical search-and-replace. There are five API differences to understand before you begin.
+
+## What's the same
+
+- `IRequest<TResponse>`, `INotification`, `IRequestHandler<TRequest, TResponse>`, `INotificationHandler<TNotification>`
+- `IPipelineBehavior<TMessage, TResponse>` with a `Handle` method that calls `next`
+- `AddMediator()` mirrors `AddMediatR()` in call site
+- Handlers are discovered and registered automatically — no manual registration needed
+- Notifications support multiple handlers
+
+## Key differences
+
+### 1. Pipeline behavior delegate signature
+
+MediatR's `RequestHandlerDelegate<TResponse>` is a zero-argument delegate. Mediator's `MessageHandlerDelegate<TMessage, TResponse>` takes the message and cancellation token explicitly:
+
+<CodeGroup>
+
+```csharp MediatR
+public async Task<TResponse> Handle(
+    TRequest request,
+    RequestHandlerDelegate<TResponse> next,   // no parameters
+    CancellationToken cancellationToken)
+{
+    return await next();
+}
+```
+
+```csharp Mediator
+public async ValueTask<TResponse> Handle(
+    TMessage message,
+    MessageHandlerDelegate<TMessage, TResponse> next,  // message + ct
+    CancellationToken cancellationToken)
+{
+    return await next(message, cancellationToken);
+}
+```
+
+</CodeGroup>
+
+The explicit parameters avoid closure allocations on every pipeline invocation — a meaningful difference in high-throughput services.
+
+### 2. `ValueTask` instead of `Task`
+
+All handler and behavior methods return `ValueTask<T>` instead of `Task<T>`. This allows synchronous handlers to complete without allocating a `Task` object.
+
+<Warning>
+`ValueTask<T>` must be awaited directly or converted with `.AsTask()` before being stored or awaited more than once. Do not cache a `ValueTask<T>` result and await it multiple times — this is undefined behavior. If you need to await a result in multiple places, call `.AsTask()` once and store the `Task<T>`.
+</Warning>
+
+### 3. Singleton lifetime by default
+
+MediatR with `MediatR.Extensions.Microsoft.DependencyInjection` registers handlers as **Transient** by default, which allocates a new handler instance for every message. Mediator defaults to **Singleton**, which is almost always more efficient.
+
+If your handlers depend on scoped services (e.g., EF Core `DbContext`), set `ServiceLifetime.Scoped` explicitly:
+
+```csharp
+services.AddMediator(options =>
+{
+    options.ServiceLifetime = ServiceLifetime.Scoped;
+});
+```
+
+### 4. No `ServiceFactory`
+
+MediatR accepts a `ServiceFactory` delegate to decouple itself from any specific DI container. Mediator requires `Microsoft.Extensions.DependencyInjection` and uses `IServiceProvider` directly. Any DI container that integrates with the `Microsoft.Extensions.DependencyInjection` abstractions (Autofac, Lamar, DryIoc, etc.) will work.
+
+### 5. No generic requests or notifications
+
+MediatR supports open-generic request and notification types. Mediator does not. If your codebase uses generic messages, refactor them to concrete types before migrating.
+
+## Package swap
+
+<CodeGroup>
+
+```xml Before (MediatR)
+<PackageReference Include="MediatR" Version="12.*" />
+<PackageReference Include="MediatR.Extensions.Microsoft.DependencyInjection" Version="12.*" />
+```
+
+```xml After (Mediator)
+<PackageReference Include="Mediator.SourceGenerator" Version="3.0.*">
+  <PrivateAssets>all</PrivateAssets>
+  <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+</PackageReference>
+<PackageReference Include="Mediator.Abstractions" Version="3.0.*" />
+```
+
+</CodeGroup>
+
+## Step-by-step migration guide
+
+<Steps>
+  <Step title="Swap NuGet packages">
+    Remove `MediatR` and `MediatR.Extensions.Microsoft.DependencyInjection`. Add `Mediator.SourceGenerator` and `Mediator.Abstractions` as shown above.
+
+    Install `Mediator.SourceGenerator` only in your outermost executable project (ASP.NET Core app, Worker Service, Function App). Add `Mediator.Abstractions` to every project that defines messages or handlers.
+  </Step>
+
+  <Step title="Replace AddMediatR with AddMediator">
+    <CodeGroup>
+
+    ```csharp Before
+    services.AddMediatR(cfg =>
+    {
+        cfg.RegisterServicesFromAssemblyContaining<Startup>();
+    });
+    ```
+
+    ```csharp After
+    services.AddMediator(options =>
+    {
+        options.Assemblies = [typeof(Startup)];
+    });
+    ```
+
+    </CodeGroup>
+
+    Remove any manual handler registrations — `AddMediator` discovers and registers all handlers automatically.
+  </Step>
+
+  <Step title="Update using directives">
+    Replace `using MediatR;` with `using Mediator;` across your project.
+
+    If you use IDE tooling, a global find-and-replace on `using MediatR;` → `using Mediator;` covers most files.
+  </Step>
+
+  <Step title="Update pipeline behavior signatures">
+    For every class implementing `IPipelineBehavior<,>`, update the `Handle` method:
+
+    <CodeGroup>
+
+    ```csharp Before
+    public async Task<TResponse> Handle(
+        TRequest request,
+        RequestHandlerDelegate<TResponse> next,
+        CancellationToken cancellationToken)
+    {
+        // pre-processing
+        var response = await next();
+        // post-processing
+        return response;
+    }
+    ```
+
+    ```csharp After
+    public async ValueTask<TResponse> Handle(
+        TMessage message,
+        MessageHandlerDelegate<TMessage, TResponse> next,
+        CancellationToken cancellationToken)
+    {
+        // pre-processing
+        var response = await next(message, cancellationToken);
+        // post-processing
+        return response;
+    }
+    ```
+
+    </CodeGroup>
+
+    The message and `CancellationToken` are now passed explicitly to `next` instead of being captured in a closure.
+  </Step>
+
+  <Step title="Update handler return types">
+    Change handler method return types from `Task<TResponse>` to `ValueTask<TResponse>`. Synchronous handlers can return `new ValueTask<TResponse>(result)` directly:
+
+    <CodeGroup>
+
+    ```csharp Before
+    public Task<Pong> Handle(Ping request, CancellationToken cancellationToken)
+    {
+        return Task.FromResult(new Pong(request.Id));
+    }
+    ```
+
+    ```csharp After
+    public ValueTask<Pong> Handle(Ping request, CancellationToken cancellationToken)
+    {
+        return new ValueTask<Pong>(new Pong(request.Id));
+    }
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Register pipeline behaviors via MediatorOptions">
+    MediatR behaviors are typically registered as open generics on the DI container. That approach still works in Mediator for non-AOT projects, but the recommended approach is to use `MediatorOptions.PipelineBehaviors` — it is AOT-compatible and makes the pipeline order explicit:
+
+    <CodeGroup>
+
+    ```csharp Before
+    services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehaviour<,>));
+    services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehaviour<,>));
+    ```
+
+    ```csharp After
+    services.AddMediator(options =>
+    {
+        options.PipelineBehaviors =
+        [
+            typeof(LoggingBehaviour<,>),
+            typeof(ValidationBehaviour<,>),
+        ];
+    });
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Build and fix diagnostics">
+    Build your project. The source generator emits compiler warnings for missing handlers and other configuration issues — fix any that appear.
+
+    At runtime, handlers that previously worked via MediatR reflection-based dispatch will now use generated direct calls. Verify behavior with your existing test suite.
+  </Step>
+</Steps>
+
+## Quick reference
+
+| MediatR | Mediator |
+|---|---|
+| `IRequest<TResponse>` | `IRequest<TResponse>` (unchanged) |
+| `IRequestHandler<TRequest, TResponse>` | `IRequestHandler<TRequest, TResponse>` (unchanged) |
+| `INotification` | `INotification` (unchanged) |
+| `INotificationHandler<T>` | `INotificationHandler<T>` (unchanged) |
+| `RequestHandlerDelegate<TResponse>` | `MessageHandlerDelegate<TMessage, TResponse>` |
+| `Task<TResponse>` return type | `ValueTask<TResponse>` return type |
+| `services.AddMediatR(cfg => ...)` | `services.AddMediator(options => ...)` |
+| Transient lifetime by default | Singleton lifetime by default |
+| Open-generic requests supported | Not supported |
+| `ServiceFactory` abstraction | Requires MS.DI abstractions |
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="package" href="/installation">
+    Package setup and project structure
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Full reference for `IPipelineBehavior` and pre/post processors
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/mediator-options">
+    Service lifetime, namespace, and other options
+  </Card>
+  <Card title="Native AOT" icon="microchip" href="/guides/native-aot">
+    AOT-compatible pipeline behavior registration
+  </Card>
+</CardGroup>

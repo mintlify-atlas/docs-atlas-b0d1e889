@@ -1,0 +1,97 @@
+---
+title: "Service lifetime"
+description: "Choose the right DI service lifetime for the mediator and its handlers — Singleton, Scoped, or Transient."
+---
+
+The `ServiceLifetime` option controls how the generated mediator implementation and all registered handlers are registered with the DI container. The default is `Singleton`.
+
+```csharp
+services.AddMediator((MediatorOptions options) =>
+{
+    options.ServiceLifetime = ServiceLifetime.Singleton;
+});
+```
+
+Assembly attribute equivalent:
+
+```csharp
+[assembly: MediatorOptions(ServiceLifetime = ServiceLifetime.Singleton)]
+```
+
+<Tip>
+  `Singleton` is strongly recommended. It yields the best performance and is the right choice for the vast majority of applications. Only switch to `Scoped` or `Transient` if your handlers have a specific dependency that requires it.
+</Tip>
+
+## Lifetime options
+
+### Singleton (default)
+
+The mediator and all handlers are registered as singletons — created once and reused for the lifetime of the application.
+
+- Minimal allocations: no per-request object creation
+- Best throughput: handler wrappers and lookup tables are cached
+- Recommended for most applications
+
+```csharp
+options.ServiceLifetime = ServiceLifetime.Singleton;
+```
+
+### Scoped
+
+The mediator and all handlers are registered as scoped — created once per DI scope (for example, once per HTTP request in ASP.NET Core).
+
+- Appropriate when handlers depend on a scoped service such as `DbContext` or a unit-of-work
+- Each scope creates new handler instances, which increases allocation cost compared to `Singleton`
+
+```csharp
+options.ServiceLifetime = ServiceLifetime.Scoped;
+```
+
+### Transient
+
+The mediator and all handlers are registered as transient — a new instance is created on every resolution.
+
+- Highest allocation cost of the three lifetimes
+- Rarely needed; consider whether `Scoped` is sufficient before choosing `Transient`
+
+```csharp
+options.ServiceLifetime = ServiceLifetime.Transient;
+```
+
+<Warning>
+  Many handlers are stateless and have no need for scoped or transient lifetime. Registering them as `Scoped` or `Transient` creates new instances on every request with no benefit, adding unnecessary allocation pressure. Default to `Singleton` and only change if a handler has a concrete dependency that requires a shorter lifetime.
+</Warning>
+
+## Performance comparison
+
+Benchmarks consistently show `Singleton` outperforming other lifetimes across all message types. Using `Singleton` with the concrete `Mediator` class gives request dispatch near-direct-call performance.
+
+See [Benchmarks](/reference/benchmarks) for detailed tables comparing lifetimes, project sizes, and the `IMediator` interface vs the concrete `Mediator` class.
+
+## Cold start and CachingMode
+
+For serverless functions, Native AOT binaries, or any workload sensitive to initialization time, combine `Singleton` lifetime with `CachingMode.Lazy`:
+
+```csharp
+services.AddMediator((MediatorOptions options) =>
+{
+    options.ServiceLifetime = ServiceLifetime.Singleton;
+    options.CachingMode = CachingMode.Lazy;
+});
+```
+
+`CachingMode.Lazy` defers handler wrapper initialization until each message type is first processed, keeping the startup path as short as possible. See [Mediator options — CachingMode](/configuration/mediator-options#cachingmode) for details.
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Mediator options" icon="sliders" href="/configuration/mediator-options">
+    Full reference for all configuration options
+  </Card>
+  <Card title="Benchmarks" icon="gauge-high" href="/reference/benchmarks">
+    Detailed performance data across lifetimes and message types
+  </Card>
+  <Card title="Native AOT guide" icon="microchip" href="/guides/native-aot">
+    Configuration recommendations for AOT-compiled applications
+  </Card>
+</CardGroup>

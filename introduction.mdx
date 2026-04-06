@@ -1,0 +1,65 @@
+---
+title: "Introduction"
+description: "A high performance .NET implementation of the Mediator pattern using source generators — zero reflection, full Native AOT support, and a familiar MediatR-compatible API."
+---
+
+Mediator is a .NET library that implements the [Mediator pattern](https://en.wikipedia.org/wiki/Mediator_pattern) using C# source generators. Unlike reflection-based alternatives, all dispatch code is generated at compile time, giving you near-direct-call performance with zero runtime overhead.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="package" href="/installation">
+    Add the NuGet packages to your project and configure the DI container
+  </Card>
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Send your first request and set up a pipeline behavior in minutes
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/message-types">
+    Understand messages, handlers, pipelines, notifications, and streaming
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/mediator-options">
+    Tune service lifetime, notification publishers, telemetry, and more
+  </Card>
+  <Card title="Guides" icon="map" href="/guides/aspnet-core">
+    ASP.NET Core integration, Native AOT, CQRS, and migration from MediatR
+  </Card>
+  <Card title="API Reference" icon="code" href="/reference/api">
+    Full public API surface — interfaces, delegates, and extension methods
+  </Card>
+</CardGroup>
+
+## Why Mediator?
+
+The mediator pattern decouples message producers from their handlers, making cross-cutting concerns (logging, validation, metrics) easy to apply without polluting business logic. Mediator delivers this pattern at performance levels that rival direct method calls.
+
+<CardGroup cols={2}>
+  <Card title="No reflection" icon="shield-check">
+    All dispatch code is generated at compile time — no `MethodInfo`, no `DynamicMethod`, no `Expression.Compile`
+  </Card>
+  <Card title="Native AOT ready" icon="microchip">
+    Ships without any runtime code generation, making it compatible with iOS, Android, serverless, and WASM targets
+  </Card>
+  <Card title="Build-time safety" icon="triangle-exclamation">
+    Missing or duplicate handlers are reported as compiler diagnostics — catch mistakes before they reach production
+  </Card>
+  <Card title="MediatR-compatible API" icon="arrows-rotate">
+    Familiar `IRequest`, `ICommand`, `IQuery`, `INotification` types and `IPipelineBehavior` make migration straightforward
+  </Card>
+</CardGroup>
+
+## Packages
+
+Two NuGet packages work together:
+
+| Package | Role |
+|---|---|
+| `Mediator.SourceGenerator` | Generates the `IMediator` implementation and `AddMediator` DI registration. Install in the outermost executable project only. |
+| `Mediator.Abstractions` | Message types, handler interfaces, pipeline types. Install everywhere you define messages or handlers. |
+
+<Note>
+Install `Mediator.SourceGenerator` only in your entry point project (ASP.NET Core app, Worker Service, Function App). Installing it in multiple projects within the same deployment artifact will cause errors.
+</Note>
+
+## Performance at a glance
+
+Using the `Singleton` lifetime with the concrete `Mediator` class, request dispatch runs at **2 ns** — approximately **44× faster** than MediatR and close to a direct method call. Even through the `IMediator` interface it is **7× faster** than MediatR with zero allocations.
+
+See the [Benchmarks](/reference/benchmarks) page for detailed comparison tables across all lifetimes, project sizes, and message types.

@@ -1,0 +1,257 @@
+---
+title: "Pipeline behaviors"
+description: "Wrap message dispatch with reusable middleware — validation, logging, exception handling, and more."
+---
+
+Pipeline behaviors wrap the dispatch of a message to its handler, similar to middleware in ASP.NET Core. Each behavior receives the message and a `next` delegate. Calling `next` invokes the remaining behaviors in the pipeline and ultimately the handler.
+
+```
+Request → Behavior 1 → Behavior 2 → Handler → Behavior 2 → Behavior 1 → Response
+```
+
+## Pipeline types
+
+| Type | Purpose |
+|------|---------|
+| `IPipelineBehavior<TMessage, TResponse>` | Full wrapping behavior — runs before and after the handler |
+| `IStreamPipelineBehavior<TMessage, TResponse>` | Same as above, but for streaming messages |
+| `MessagePreProcessor<TMessage, TResponse>` | Abstract base class — runs logic before calling the handler |
+| `MessagePostProcessor<TMessage, TResponse>` | Abstract base class — runs logic after the handler returns |
+| `StreamMessagePreProcessor<TMessage, TResponse>` | Abstract base class — runs once before the stream starts |
+| `StreamMessagePostProcessor<TMessage, TResponse>` | Abstract base class — runs once after the stream completes; buffers all responses as `IReadOnlyList<TResponse>` |
+| `MessageExceptionHandler<TMessage, TResponse, TException>` | Abstract base class — catches a specific exception type and can return a fallback response or re-throw |
+
+## The `next` delegate
+
+The `next` parameter in `IPipelineBehavior` is a `MessageHandlerDelegate<TMessage, TResponse>`:
+
+```csharp
+public delegate ValueTask<TResponse> MessageHandlerDelegate<TMessage, TResponse>(
+    TMessage message,
+    CancellationToken cancellationToken
+)
+    where TMessage : notnull, IMessage;
+```
+
+This differs from MediatR's `RequestHandlerDelegate<TResponse>()` — the message and cancellation token are passed explicitly instead of being captured in a closure, avoiding unnecessary allocations.
+
+For streaming, the delegate is `StreamHandlerDelegate<TMessage, TResponse>`, which returns `IAsyncEnumerable<TResponse>`.
+
+## Registration
+
+<Warning>
+Pipeline behaviors are **not** auto-registered. Unlike handlers, you must add behaviors explicitly.
+</Warning>
+
+There are two ways to register behaviors:
+
+**Recommended for Native AOT** — use `MediatorOptions` during `AddMediator`. The generator registers each closed generic combination it discovers at compile time:
+
+```csharp
+services.AddMediator(options =>
+{
+    options.PipelineBehaviors =
+    [
+        // Ordering matters: listed top-to-bottom = outermost to innermost
+        typeof(ErrorLoggerHandler<,>),
+        typeof(PingValidator),
+    ];
+    options.StreamPipelineBehaviors =
+    [
+        typeof(StreamLoggingPreProcessor<,>),
+    ];
+});
+```
+
+**For non-AOT only** — register directly as open generics in the DI container:
+
+```csharp
+services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ErrorLoggerHandler<,>));
+services.AddSingleton(typeof(IStreamPipelineBehavior<,>), typeof(StreamLoggingPreProcessor<,>));
+```
+
+## Examples
+
+<Tabs>
+  <Tab title="Validation behavior">
+    Use a pre-processor to validate messages before they reach the handler. The constraint `where TMessage : IValidate` limits this behavior to messages that implement your custom `IValidate` interface.
+
+    ```csharp
+    // As a full IPipelineBehavior
+    public sealed class MessageValidatorBehaviour<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+        where TMessage : IValidate
+    {
+        public ValueTask<TResponse> Handle(
+            TMessage message,
+            MessageHandlerDelegate<TMessage, TResponse> next,
+            CancellationToken cancellationToken
+        )
+        {
+            if (!message.IsValid(out var validationError))
+                throw new ValidationException(validationError);
+
+            return next(message, cancellationToken);
+        }
+    }
+
+    // Or as a MessagePreProcessor — simpler when you only need to run before the handler
+    public sealed class MessageValidatorBehaviour<TMessage, TResponse> : MessagePreProcessor<TMessage, TResponse>
+        where TMessage : IValidate
+    {
+        protected override ValueTask Handle(TMessage message, CancellationToken cancellationToken)
+        {
+            if (!message.IsValid(out var validationError))
+                throw new ValidationException(validationError);
+
+            return default;
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Error logging behavior">
+    Constrain to `IMessage` to catch errors from all message types. The `MessageExceptionHandler` base class keeps the happy path allocation-free.
+
+    ```csharp
+    // As a full IPipelineBehavior
+    public sealed class ErrorLoggingBehaviour<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+        where TMessage : IMessage
+    {
+        private readonly ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> _logger;
+
+        public ErrorLoggingBehaviour(ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> logger)
+        {
+            _logger = logger;
+        }
+
+        public async ValueTask<TResponse> Handle(
+            TMessage message,
+            MessageHandlerDelegate<TMessage, TResponse> next,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                return await next(message, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling message of type {messageType}", message.GetType().Name);
+                throw;
+            }
+        }
+    }
+
+    // Or as a MessageExceptionHandler — only invoked when an exception is thrown
+    public sealed class ErrorLoggingBehaviour<TMessage, TResponse> : MessageExceptionHandler<TMessage, TResponse>
+        where TMessage : notnull, IMessage
+    {
+        private readonly ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> _logger;
+
+        public ErrorLoggingBehaviour(ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> logger)
+        {
+            _logger = logger;
+        }
+
+        protected override ValueTask<ExceptionHandlingResult<TResponse>> Handle(
+            TMessage message,
+            Exception exception,
+            CancellationToken cancellationToken
+        )
+        {
+            _logger.LogError(exception, "Error handling message of type {messageType}", message.GetType().Name);
+            // Let the exception continue to bubble up:
+            return NotHandled;
+        }
+    }
+    ```
+
+    `MessageExceptionHandler<TMessage, TResponse, TException>` accepts a third type parameter to catch a specific exception type. The two-parameter variant catches all `Exception` types.
+  </Tab>
+  <Tab title="Stream processing">
+    Use `StreamMessagePreProcessor` and `StreamMessagePostProcessor` to run logic around a streaming handler. Both extend `IStreamPipelineBehavior`.
+
+    ```csharp
+    // Runs once before the stream starts — good for auth, logging, etc.
+    public sealed class StreamLoggingPreProcessor<TMessage, TResponse>
+        : StreamMessagePreProcessor<TMessage, TResponse>
+        where TMessage : notnull, IStreamMessage
+    {
+        private readonly ILogger<StreamLoggingPreProcessor<TMessage, TResponse>> _logger;
+
+        public StreamLoggingPreProcessor(ILogger<StreamLoggingPreProcessor<TMessage, TResponse>> logger)
+        {
+            _logger = logger;
+        }
+
+        protected override ValueTask Handle(TMessage message, CancellationToken cancellationToken)
+        {
+            _logger.LogInformation("Starting stream processing for {MessageType}", typeof(TMessage).Name);
+            return default;
+        }
+    }
+
+    // Runs once after the stream completes — receives all responses as IReadOnlyList<TResponse>
+    public sealed class StreamLoggingPostProcessor<TMessage, TResponse>
+        : StreamMessagePostProcessor<TMessage, TResponse>
+        where TMessage : notnull, IStreamMessage
+    {
+        private readonly ILogger<StreamLoggingPostProcessor<TMessage, TResponse>> _logger;
+
+        public StreamLoggingPostProcessor(ILogger<StreamLoggingPostProcessor<TMessage, TResponse>> logger)
+        {
+            _logger = logger;
+        }
+
+        protected override ValueTask Handle(
+            TMessage message,
+            IReadOnlyList<TResponse> responses,
+            CancellationToken cancellationToken
+        )
+        {
+            _logger.LogInformation("Stream completed with {Count} items", responses.Count);
+            return default;
+        }
+    }
+    ```
+
+    <Warning>
+    `StreamMessagePostProcessor` buffers every item yielded by the handler before calling your `Handle` method. Avoid using it with large or unbounded streams.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Open-generic constraints
+
+You can constrain `TMessage` to any interface — not just the built-in ones. This is useful when you want a behavior to apply only to a subset of messages:
+
+```csharp
+// Catches all request/command/query messages
+where TMessage : IMessage
+
+// Catches only commands
+where TMessage : IBaseCommand
+
+// Catches only your custom auditable messages
+where TMessage : IAuditable
+```
+
+The source generator resolves which concrete `TMessage`/`TResponse` pairs a given open-generic behavior applies to at compile time.
+
+<Note>
+`IPipelineBehavior` applies to **request, command, and query** dispatch only. Notifications are dispatched through `INotificationPublisher`, not through the behavior pipeline. Use `IStreamPipelineBehavior` for streaming messages.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Message types" icon="tag" href="/concepts/message-types">
+    The full taxonomy of message types
+  </Card>
+  <Card title="Handler types" icon="bolt" href="/concepts/handler-types">
+    Implement handlers for requests, commands, queries, and notifications
+  </Card>
+  <Card title="Streaming" icon="wave-square" href="/concepts/streaming">
+    Stream-specific behaviors and handlers
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/mediator-options">
+    Configure pipeline behaviors via MediatorOptions
+  </Card>
+</CardGroup>

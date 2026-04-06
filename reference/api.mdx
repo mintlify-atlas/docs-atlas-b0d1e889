@@ -1,0 +1,553 @@
+---
+title: "API reference"
+description: "Complete public API surface for Mediator — interfaces, message types, handler types, pipeline types, notification publishers, and configuration."
+---
+
+## Core interfaces
+
+Mediator exposes three primary interfaces. In practice, inject `IMediator` for combined send/publish access, or use the more focused `ISender` / `IPublisher` when you want to express narrower dependencies.
+
+<Note>
+  Injecting the concrete generated `Mediator` class (instead of `IMediator`) gives the highest performance because dispatch methods are **monomorphized** per message type, eliminating virtual dispatch overhead.
+</Note>
+
+### `IMediator`
+
+```csharp
+public interface IMediator : ISender, IPublisher { }
+```
+
+Combined interface. Inherits all methods from `ISender` and `IPublisher`.
+
+---
+
+### `ISender`
+
+Handles requests, commands, queries, and their streaming counterparts.
+
+```csharp
+public interface ISender
+{
+    // Request
+    ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default);
+
+    // Command
+    ValueTask<TResponse> Send<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default);
+
+    // Query
+    ValueTask<TResponse> Send<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default);
+
+    // Untyped (object) — dispatches based on runtime type
+    ValueTask<object?> Send(object message, CancellationToken cancellationToken = default);
+
+    // Streaming
+    IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamCommand<TResponse> command, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamQuery<TResponse> query, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<object?> CreateStream(object message, CancellationToken cancellationToken = default);
+}
+```
+
+**Exceptions thrown by `Send` / `CreateStream`:**
+
+| Exception | Condition |
+|---|---|
+| `ArgumentNullException` | Message is `null` |
+| `InvalidMessageException` | Object overload — message does not implement the expected interface |
+| `MissingMessageHandlerException` | No handler registered for the message type |
+
+---
+
+### `IPublisher`
+
+Handles fire-and-multicast notifications.
+
+```csharp
+public interface IPublisher
+{
+    ValueTask Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
+        where TNotification : INotification;
+
+    ValueTask Publish(object notification, CancellationToken cancellationToken = default);
+}
+```
+
+**Exceptions thrown by `Publish`:**
+
+| Exception | Condition |
+|---|---|
+| `ArgumentNullException` | Notification is `null` |
+| `InvalidMessageException` | Object overload — notification does not implement `INotification` |
+| `AggregateException` | One or more handlers threw an exception |
+
+---
+
+## Message types
+
+All non-streaming messages implement `IMessage`; all streaming messages implement `IStreamMessage`.
+
+| Interface | Inherits from | Handler return type |
+|---|---|---|
+| `IMessage` | — | marker |
+| `IStreamMessage` | — | marker |
+| `IBaseRequest` | `IMessage` | marker |
+| `IBaseCommand` | `IMessage` | marker |
+| `IBaseQuery` | `IMessage` | marker |
+| `IRequest` | `IRequest<Unit>` | `ValueTask<Unit>` |
+| `IRequest<TResponse>` | `IBaseRequest` | `ValueTask<TResponse>` |
+| `ICommand` | `ICommand<Unit>` | `ValueTask<Unit>` |
+| `ICommand<TResponse>` | `IBaseCommand` | `ValueTask<TResponse>` |
+| `IQuery<TResponse>` | `IBaseQuery` | `ValueTask<TResponse>` |
+| `IStreamRequest<TResponse>` | `IBaseStreamRequest` | `IAsyncEnumerable<TResponse>` |
+| `IStreamCommand<TResponse>` | `IBaseStreamCommand` | `IAsyncEnumerable<TResponse>` |
+| `IStreamQuery<TResponse>` | `IBaseStreamQuery` | `IAsyncEnumerable<TResponse>` |
+| `INotification` | `IMessage` | `ValueTask` |
+
+```csharp
+// Marker interfaces
+public interface IMessage { }
+public interface IStreamMessage { }
+public interface IBaseRequest : IMessage { }
+public interface IBaseCommand : IMessage { }
+public interface IBaseQuery : IMessage { }
+
+// Request
+public interface IRequest : IRequest<Unit> { }
+public interface IRequest<out TResponse> : IBaseRequest { }
+
+// Command
+public interface ICommand : ICommand<Unit> { }
+public interface ICommand<out TResponse> : IBaseCommand { }
+
+// Query (always has a return value)
+public interface IQuery<out TResponse> : IBaseQuery { }
+
+// Streaming
+public interface IBaseStreamRequest : IStreamMessage { }
+public interface IStreamRequest<out TResponse> : IBaseStreamRequest { }
+public interface IBaseStreamCommand : IStreamMessage { }
+public interface IStreamCommand<out TResponse> : IBaseStreamCommand { }
+public interface IBaseStreamQuery : IStreamMessage { }
+public interface IStreamQuery<out TResponse> : IBaseStreamQuery { }
+
+// Notification
+public interface INotification : IMessage { }
+```
+
+### `Unit`
+
+```csharp
+public readonly struct Unit : IEquatable<Unit>, IComparable<Unit>, IComparable
+{
+    public static ref readonly Unit Value { get; }
+    public static ValueTask<Unit> ValueTask { get; }
+}
+```
+
+Singleton value type used as the return type for void-returning operations. Using `IRequest` is equivalent to `IRequest<Unit>`. `Unit.Value` is the canonical singleton instance; `Unit.ValueTask` is a pre-completed `ValueTask<Unit>` you can return directly from synchronous handlers.
+
+---
+
+## Handler types
+
+Each handler interface corresponds to a message type above. Register handlers by implementing one of these interfaces — the source generator picks them up automatically.
+
+### Request handlers
+
+```csharp
+public interface IRequestHandler<in TRequest, TResponse>
+    where TRequest : IRequest<TResponse>
+{
+    ValueTask<TResponse> Handle(TRequest request, CancellationToken cancellationToken);
+}
+
+// Shorthand for void-returning requests
+public interface IRequestHandler<in TRequest> : IRequestHandler<TRequest, Unit>
+    where TRequest : IRequest<Unit> { }
+```
+
+### Command handlers
+
+```csharp
+public interface ICommandHandler<in TCommand, TResponse>
+    where TCommand : ICommand<TResponse>
+{
+    ValueTask<TResponse> Handle(TCommand command, CancellationToken cancellationToken);
+}
+
+public interface ICommandHandler<in TCommand> : ICommandHandler<TCommand, Unit>
+    where TCommand : ICommand<Unit> { }
+```
+
+### Query handlers
+
+```csharp
+public interface IQueryHandler<in TQuery, TResponse>
+    where TQuery : IQuery<TResponse>
+{
+    ValueTask<TResponse> Handle(TQuery query, CancellationToken cancellationToken);
+}
+```
+
+### Notification handlers
+
+```csharp
+public interface INotificationHandler<in TNotification>
+    where TNotification : INotification
+{
+    ValueTask Handle(TNotification notification, CancellationToken cancellationToken);
+}
+```
+
+Multiple handlers may be registered for the same notification type. Polymorphic dispatch is supported (e.g. `INotificationHandler<INotification>` receives all notifications), except for `struct` notifications.
+
+### Streaming handlers
+
+```csharp
+public interface IStreamRequestHandler<in TRequest, out TResponse>
+    where TRequest : IStreamRequest<TResponse>
+{
+    IAsyncEnumerable<TResponse> Handle(TRequest request, CancellationToken cancellationToken);
+}
+
+public interface IStreamCommandHandler<in TCommand, out TResponse>
+    where TCommand : IStreamCommand<TResponse>
+{
+    IAsyncEnumerable<TResponse> Handle(TCommand command, CancellationToken cancellationToken);
+}
+
+public interface IStreamQueryHandler<in TQuery, out TResponse>
+    where TQuery : IStreamQuery<TResponse>
+{
+    IAsyncEnumerable<TResponse> Handle(TQuery query, CancellationToken cancellationToken);
+}
+```
+
+---
+
+## Pipeline types
+
+Pipeline behaviors intercept message dispatch. They form an ordered chain around handler execution, similar to middleware.
+
+<Note>
+  Pipeline behaviors must be registered manually. Use `options.PipelineBehaviors` / `options.StreamPipelineBehaviors` on `MediatorOptions` (required for Native AOT), or register directly with DI using open generic registrations when not targeting AOT.
+</Note>
+
+### `IPipelineBehavior<TMessage, TResponse>`
+
+Core interface for non-streaming pipeline behaviors.
+
+```csharp
+public interface IPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+{
+    ValueTask<TResponse> Handle(
+        TMessage message,
+        MessageHandlerDelegate<TMessage, TResponse> next,
+        CancellationToken cancellationToken
+    );
+}
+```
+
+### `IStreamPipelineBehavior<TMessage, TResponse>`
+
+Core interface for streaming pipeline behaviors.
+
+```csharp
+public interface IStreamPipelineBehavior<TMessage, TResponse>
+    where TMessage : IStreamMessage
+{
+    IAsyncEnumerable<TResponse> Handle(
+        TMessage message,
+        StreamHandlerDelegate<TMessage, TResponse> next,
+        CancellationToken cancellationToken
+    );
+}
+```
+
+### `MessageHandlerDelegate<TMessage, TResponse>`
+
+Delegate type passed to `IPipelineBehavior.Handle` representing the next step in the pipeline.
+
+```csharp
+public delegate ValueTask<TResponse> MessageHandlerDelegate<TMessage, TResponse>(
+    TMessage message,
+    CancellationToken cancellationToken
+)
+    where TMessage : notnull, IMessage;
+```
+
+### `StreamHandlerDelegate<TMessage, TResponse>`
+
+Delegate type passed to `IStreamPipelineBehavior.Handle`.
+
+```csharp
+public delegate IAsyncEnumerable<TResponse> StreamHandlerDelegate<TMessage, TResponse>(
+    TMessage message,
+    CancellationToken cancellationToken
+)
+    where TMessage : notnull, IStreamMessage;
+```
+
+### `MessagePreProcessor<TMessage, TResponse>`
+
+Abstract base class. Runs logic **before** the handler; forwards the message unchanged. Implements `IPipelineBehavior<TMessage, TResponse>`.
+
+```csharp
+public abstract class MessagePreProcessor<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+{
+    // Override to add pre-processing logic
+    protected abstract ValueTask Handle(TMessage message, CancellationToken cancellationToken);
+}
+```
+
+### `MessagePostProcessor<TMessage, TResponse>`
+
+Abstract base class. Runs logic **after** the handler with access to both the message and the response. Implements `IPipelineBehavior<TMessage, TResponse>`.
+
+```csharp
+public abstract class MessagePostProcessor<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+{
+    protected abstract ValueTask Handle(TMessage message, TResponse response, CancellationToken cancellationToken);
+}
+```
+
+### `StreamMessagePreProcessor<TMessage, TResponse>`
+
+Abstract base class for streaming pipeline pre-processing. Runs once before the stream starts. Implements `IStreamPipelineBehavior<TMessage, TResponse>`.
+
+```csharp
+public abstract class StreamMessagePreProcessor<TMessage, TResponse> : IStreamPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IStreamMessage
+{
+    protected abstract ValueTask Handle(TMessage message, CancellationToken cancellationToken);
+}
+```
+
+### `StreamMessagePostProcessor<TMessage, TResponse>`
+
+Abstract base class for streaming pipeline post-processing. Runs once after the stream completes. **Buffers all responses** so they can be passed as `IReadOnlyList<TResponse>`. Implements `IStreamPipelineBehavior<TMessage, TResponse>`.
+
+```csharp
+public abstract class StreamMessagePostProcessor<TMessage, TResponse> : IStreamPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IStreamMessage
+{
+    protected abstract ValueTask Handle(
+        TMessage message,
+        IReadOnlyList<TResponse> responses,
+        CancellationToken cancellationToken
+    );
+}
+```
+
+<Warning>
+  `StreamMessagePostProcessor` must buffer the entire stream before invoking `Handle`. This may be inappropriate for very long or infinite streams.
+</Warning>
+
+### `MessageExceptionHandler<TMessage, TResponse, TException>`
+
+Abstract base class for structured exception handling within the pipeline. Catches `TException` and gives the handler a chance to return a fallback response or rethrow. Implements `IPipelineBehavior<TMessage, TResponse>`.
+
+```csharp
+public abstract class MessageExceptionHandler<TMessage, TResponse, TException>
+    : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+    where TException : Exception
+{
+    protected abstract ValueTask<ExceptionHandlingResult<TResponse>> Handle(
+        TMessage message,
+        TException exception,
+        CancellationToken cancellationToken
+    );
+
+    // Base-class helpers
+    protected static readonly ExceptionHandlingResult<TResponse> NotHandled;
+    protected static ExceptionHandlingResult<TResponse> Handled(TResponse response);
+}
+
+// Convenience overload that catches all Exception types
+public abstract class MessageExceptionHandler<TMessage, TResponse>
+    : MessageExceptionHandler<TMessage, TResponse, Exception>
+    where TMessage : notnull, IMessage { }
+```
+
+`ExceptionHandlingResult<TResponse>` is a readonly struct:
+
+```csharp
+public readonly struct ExceptionHandlingResult<TResponse>
+{
+    public static readonly ExceptionHandlingResult<TResponse> NotHandled;
+    public static ExceptionHandlingResult<TResponse> Handled(TResponse response);
+}
+```
+
+Return `NotHandled` to rethrow the exception; return `Handled(response)` to suppress it and return a value.
+
+---
+
+## Notification publishers
+
+Notification publishers control how `INotificationHandler` registrations are invoked for a given notification. Configure via `options.NotificationPublisherType`.
+
+### `INotificationPublisher`
+
+```csharp
+public interface INotificationPublisher
+{
+    ValueTask Publish<TNotification>(
+        NotificationHandlers<TNotification> handlers,
+        TNotification notification,
+        CancellationToken cancellationToken
+    )
+        where TNotification : INotification;
+}
+```
+
+`NotificationHandlers<TNotification>` is a readonly struct that wraps the handler collection and exposes `IsSingleHandler` / `IsArray` helpers for allocation-free fast paths.
+
+### `ForeachAwaitPublisher` (default)
+
+```csharp
+public sealed class ForeachAwaitPublisher : INotificationPublisher { ... }
+```
+
+Dispatches handlers sequentially one at a time using `foreach` + `await`. Optimized for the common cases of a single handler and handlers that complete synchronously. Exceptions from individual handlers are collected and re-thrown as an `AggregateException` after all handlers have been invoked.
+
+### `TaskWhenAllPublisher`
+
+```csharp
+public sealed class TaskWhenAllPublisher : INotificationPublisher { ... }
+```
+
+Dispatches all handlers concurrently. Optimized for 1–4 handlers and for handlers that complete synchronously (no `Task.WhenAll` allocation in the happy path). Exceptions are collected and re-thrown as an `AggregateException`.
+
+---
+
+## Configuration
+
+### `MediatorOptions`
+
+Pass a configuration delegate to `AddMediator`:
+
+```csharp
+services.AddMediator(options =>
+{
+    options.Namespace = "MyApp.Mediator";
+    options.ServiceLifetime = ServiceLifetime.Singleton;
+    options.GenerateTypesAsInternal = false;
+    options.NotificationPublisherType = typeof(ForeachAwaitPublisher);
+    options.Assemblies = [typeof(MyAssemblyMarker)];
+    options.Types = [typeof(IModuleMarker)];
+    options.PipelineBehaviors = [typeof(MyBehavior<,>)];
+    options.StreamPipelineBehaviors = [typeof(MyStreamBehavior<,>)];
+    options.CachingMode = CachingMode.Eager;
+    options.Telemetry.EnableMetrics = true;
+    options.Telemetry.EnableTracing = true;
+});
+```
+
+<ResponseField name="Namespace" type="string" default="Mediator">
+  Namespace in which the generated `Mediator` implementation class is placed.
+</ResponseField>
+
+<ResponseField name="ServiceLifetime" type="ServiceLifetime" default="Singleton">
+  DI service lifetime for the mediator and handlers. `Singleton` is recommended for maximum performance and zero steady-state allocations.
+</ResponseField>
+
+<ResponseField name="GenerateTypesAsInternal" type="bool" default="false">
+  When `true`, all generated types are `internal` instead of `public`. Useful in Blazor or multi-project setups where you do not want generated types to leak across assembly boundaries.
+</ResponseField>
+
+<ResponseField name="NotificationPublisherType" type="Type" default="typeof(ForeachAwaitPublisher)">
+  The `INotificationPublisher` implementation used for notification dispatch. Built-in options are `ForeachAwaitPublisher` (sequential) and `TaskWhenAllPublisher` (parallel).
+</ResponseField>
+
+<ResponseField name="Assemblies" type="Type[]" default="all referenced assemblies">
+  Which assemblies the source generator scans for messages and handlers. When omitted, all referenced assemblies are scanned (v2 behavior). Providing explicit assemblies improves incremental build performance and reduces diagnostic noise.
+</ResponseField>
+
+<ResponseField name="Types" type="Type[]" default="none">
+  Specific message types to include. Matching is assignability-based, so you can pass a marker interface and all types implementing it will be included.
+</ResponseField>
+
+<ResponseField name="PipelineBehaviors" type="Type[]" default="none">
+  Ordered array of `IPipelineBehavior<,>` types. Required for Native AOT — the generator emits explicit DI registrations instead of open-generic registrations.
+</ResponseField>
+
+<ResponseField name="StreamPipelineBehaviors" type="Type[]" default="none">
+  Ordered array of `IStreamPipelineBehavior<,>` types. Same Native AOT requirement as `PipelineBehaviors`.
+</ResponseField>
+
+<ResponseField name="CachingMode" type="CachingMode" default="Eager">
+  Controls when handler wrappers and dispatch lookups are initialized.
+  - `Eager` — initialized on first Mediator access; best for long-running services.
+  - `Lazy` — initialized on-demand per message type; best for serverless / Native AOT cold starts.
+</ResponseField>
+
+<ResponseField name="Telemetry" type="TelemetryOptions">
+  Sub-object for telemetry configuration. See properties below.
+</ResponseField>
+
+<ResponseField name="Telemetry.EnableMetrics" type="bool" default="false">
+  Emit `messaging.process.duration` histogram via `System.Diagnostics.Metrics` (requires .NET 8+).
+</ResponseField>
+
+<ResponseField name="Telemetry.EnableTracing" type="bool" default="false">
+  Emit one `Activity` per message operation via `System.Diagnostics.ActivitySource`.
+</ResponseField>
+
+<ResponseField name="Telemetry.MeterName" type="string">
+  Custom meter name. Defaults to the generated mediator type's full name.
+</ResponseField>
+
+<ResponseField name="Telemetry.ActivitySourceName" type="string">
+  Custom activity source name.
+</ResponseField>
+
+<ResponseField name="Telemetry.HistogramBuckets" type="double[]">
+  Custom bucket boundaries for the `messaging.process.duration` histogram. Only configurable via `MediatorOptions`, not via the assembly attribute.
+</ResponseField>
+
+---
+
+### `MediatorOptionsAttribute`
+
+Assembly-level attribute for compile-time configuration. Equivalent to the `AddMediator` delegate for scalar properties.
+
+```csharp
+[assembly: MediatorOptions(
+    Namespace = "MyApp.Mediator",
+    ServiceLifetime = ServiceLifetime.Singleton,
+    CachingMode = CachingMode.Eager,
+    GenerateTypesAsInternal = false,
+    TelemetryEnableMetrics = true,
+    TelemetryEnableTracing = true,
+    TelemetryMeterName = "my-meter",
+    TelemetryActivitySourceName = "my-source"
+)]
+```
+
+<Note>
+  Array-valued properties (`Assemblies`, `Types`, `PipelineBehaviors`, `StreamPipelineBehaviors`) and `Telemetry.HistogramBuckets` cannot be set via the attribute because C# attribute parameters do not support array types in all target frameworks. Use the `AddMediator` delegate for those.
+</Note>
+
+---
+
+### `services.AddMediator()`
+
+```csharp
+// No configuration — defaults apply
+IServiceCollection services = ...;
+services.AddMediator();
+
+// With configuration delegate
+services.AddMediator((MediatorOptions options) =>
+{
+    options.ServiceLifetime = ServiceLifetime.Singleton;
+    // ...
+});
+```
+
+The `AddMediator` extension method is source-generated into your project by `Mediator.SourceGenerator`. It registers the `Mediator` implementation and all discovered handlers with the DI container.

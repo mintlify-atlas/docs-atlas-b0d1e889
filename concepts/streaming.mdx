@@ -1,0 +1,158 @@
+---
+title: "Streaming"
+description: "Return results incrementally using IAsyncEnumerable — stream requests, commands, and queries with full pipeline support."
+---
+
+Streaming messages return `IAsyncEnumerable<TResponse>` instead of a single `ValueTask<TResponse>`. Use them when you want to yield results as they become available rather than waiting for all of them before returning.
+
+## Stream message types
+
+| Interface | Description |
+|-----------|-------------|
+| `IStreamRequest<TResponse>` | General-purpose streaming request |
+| `IStreamCommand<TResponse>` | Streaming command (semantic CQRS variant) |
+| `IStreamQuery<TResponse>` | Streaming query (semantic CQRS variant) |
+
+All three are functionally equivalent. Choose based on the same CQRS conventions you apply to non-streaming messages.
+
+## Defining a streaming message and handler
+
+```csharp
+public sealed record StreamPing(Guid Id) : IStreamRequest<Pong>;
+
+public sealed record Pong(Guid Id);
+
+public sealed class StreamPingHandler : IStreamRequestHandler<StreamPing, Pong>
+{
+    public async IAsyncEnumerable<Pong> Handle(
+        StreamPing request,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            await Task.Delay(1000, cancellationToken);
+            yield return new Pong(request.Id);
+        }
+    }
+}
+```
+
+<Note>
+Apply `[EnumeratorCancellation]` to the `CancellationToken` parameter in every streaming handler. This ensures that cancellation tokens passed via `WithCancellation(...)` on the returned `IAsyncEnumerable` are properly forwarded into the handler's async iterator.
+</Note>
+
+## Consuming a stream
+
+Call `mediator.CreateStream(...)` and iterate with `await foreach`:
+
+```csharp
+var ping = new StreamPing(Guid.NewGuid());
+
+await foreach (var pong in mediator.CreateStream(ping, cancellationToken))
+{
+    Console.WriteLine("Received pong!"); // logs 5 times
+}
+```
+
+## Pipeline behaviors for streams
+
+Streaming messages have their own pipeline type: `IStreamPipelineBehavior<TMessage, TResponse>`. The `next` delegate has signature `StreamHandlerDelegate<TMessage, TResponse>`, which returns `IAsyncEnumerable<TResponse>`.
+
+```csharp
+public delegate IAsyncEnumerable<TResponse> StreamHandlerDelegate<TMessage, TResponse>(
+    TMessage message,
+    CancellationToken cancellationToken
+)
+    where TMessage : notnull, IStreamMessage;
+```
+
+### Pre-processor
+
+`StreamMessagePreProcessor` runs once before the stream starts. Override `Handle(TMessage, CancellationToken)`:
+
+```csharp
+public sealed class StreamLoggingPreProcessor<TMessage, TResponse>
+    : StreamMessagePreProcessor<TMessage, TResponse>
+    where TMessage : notnull, IStreamMessage
+{
+    private readonly ILogger<StreamLoggingPreProcessor<TMessage, TResponse>> _logger;
+
+    public StreamLoggingPreProcessor(ILogger<StreamLoggingPreProcessor<TMessage, TResponse>> logger)
+    {
+        _logger = logger;
+    }
+
+    protected override ValueTask Handle(TMessage message, CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Starting stream processing for {MessageType}", typeof(TMessage).Name);
+        return default;
+    }
+}
+```
+
+### Post-processor
+
+`StreamMessagePostProcessor` runs once after the stream completes. It buffers every item the handler yields and passes them as `IReadOnlyList<TResponse>` to your `Handle` method:
+
+```csharp
+public sealed class StreamLoggingPostProcessor<TMessage, TResponse>
+    : StreamMessagePostProcessor<TMessage, TResponse>
+    where TMessage : notnull, IStreamMessage
+{
+    private readonly ILogger<StreamLoggingPostProcessor<TMessage, TResponse>> _logger;
+
+    public StreamLoggingPostProcessor(ILogger<StreamLoggingPostProcessor<TMessage, TResponse>> logger)
+    {
+        _logger = logger;
+    }
+
+    protected override ValueTask Handle(
+        TMessage message,
+        IReadOnlyList<TResponse> responses,
+        CancellationToken cancellationToken
+    )
+    {
+        _logger.LogInformation("Stream completed with {Count} items", responses.Count);
+        return default;
+    }
+}
+```
+
+<Warning>
+`StreamMessagePostProcessor` buffers every response from the stream before invoking your `Handle` method. Avoid it for large or unbounded streams — it negates the memory advantages of streaming.
+</Warning>
+
+## Registering stream pipeline behaviors
+
+Add stream behaviors via `MediatorOptions` for Native AOT compatibility, or register them directly with the DI container for non-AOT projects:
+
+```csharp
+// Recommended — works with Native AOT
+services.AddMediator(options =>
+{
+    options.StreamPipelineBehaviors =
+    [
+        typeof(StreamLoggingPreProcessor<,>),
+        typeof(StreamLoggingPostProcessor<,>),
+    ];
+});
+
+// Non-AOT alternative
+services.AddSingleton(typeof(IStreamPipelineBehavior<,>), typeof(StreamLoggingPreProcessor<,>));
+```
+
+<CardGroup cols={2}>
+  <Card title="Message types" icon="tag" href="/concepts/message-types">
+    Full taxonomy including IStreamRequest, IStreamCommand, IStreamQuery
+  </Card>
+  <Card title="Handler types" icon="bolt" href="/concepts/handler-types">
+    IStreamRequestHandler, IStreamCommandHandler, IStreamQueryHandler
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Full pipeline behavior reference for both regular and streaming messages
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/mediator-options">
+    Register stream pipeline behaviors via MediatorOptions
+  </Card>
+</CardGroup>

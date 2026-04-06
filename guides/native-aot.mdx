@@ -1,0 +1,157 @@
+---
+title: "Native AOT"
+description: "Deploy Mediator-based apps with .NET Native AOT — no reflection, no runtime code generation, full compatibility out of the box."
+---
+
+Native AOT compiles your .NET application to a self-contained native binary at publish time. The resulting executable has no JIT, no reflection emit, and no dynamic code generation — which means any library that uses those techniques at runtime will break.
+
+Mediator is fully compatible with Native AOT because the source generator produces all dispatch code at compile time. There is nothing to reflect on at runtime.
+
+## Why AOT matters
+
+<CardGroup cols={2}>
+  <Card title="Serverless cold starts" icon="bolt">
+    Lambda, Azure Functions, and similar platforms charge for initialization time. A native binary starts in milliseconds rather than seconds.
+  </Card>
+  <Card title="Edge and WASM" icon="globe">
+    Running .NET on the edge or in WebAssembly requires statically-linked, ahead-of-time compiled code.
+  </Card>
+  <Card title="Mobile" icon="mobile">
+    iOS prohibits JIT compilation entirely. Native AOT is the only option for running .NET on iOS.
+  </Card>
+  <Card title="Reduced memory" icon="memory">
+    AOT binaries skip the metadata tables that reflection depends on, resulting in a smaller working set.
+  </Card>
+</CardGroup>
+
+## Mediator's AOT compatibility
+
+Mediator achieves AOT compatibility through its source generator:
+
+- **No reflection** — handler resolution is generated as direct method calls
+- **No runtime code generation** — no `Expression.Compile`, no `DynamicMethod`, no `Emit`
+- **No dynamic proxies** — pipeline behaviors are wired at compile time from the types you declare
+- **Build-time diagnostics** — missing handlers are compiler warnings, not runtime exceptions
+
+## Configuration for AOT
+
+The one requirement for AOT is how you register pipeline behaviors. Open-generic DI registrations — `services.AddSingleton(typeof(IPipelineBehavior<,>), ...)` — are resolved by the DI container at runtime using reflection, and will fail in AOT scenarios.
+
+<Warning>
+Do not use `services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(MyBehavior<,>))` in AOT projects. The DI container cannot resolve open-generic registrations without reflection. Use `MediatorOptions.PipelineBehaviors` instead.
+</Warning>
+
+Instead, declare your behaviors in the `PipelineBehaviors` array on `MediatorOptions`. The source generator reads these types at compile time and generates the wiring code directly:
+
+```csharp Program.cs
+using Mediator;
+
+builder.Services.AddMediator(options =>
+{
+    options.Assemblies = [typeof(MyHandler)];
+    options.PipelineBehaviors =
+    [
+        typeof(ErrorLoggingBehaviour<,>),
+        typeof(MessageValidatorBehaviour<,>),
+    ];
+    options.StreamPipelineBehaviors =
+    [
+        typeof(StreamLoggingPreProcessor<,>),
+    ];
+    options.CachingMode = CachingMode.Lazy;
+});
+```
+
+## Choosing the right `CachingMode`
+
+`CachingMode` controls when Mediator initializes its handler wrappers and lookup tables:
+
+| Mode | Behavior | Best for |
+|---|---|---|
+| `Eager` (default) | All wrappers initialized on first Mediator access | Long-running services where startup cost is amortized |
+| `Lazy` | Wrappers initialized on-demand as each message type is first processed | Serverless and AOT where cold-start time matters |
+
+For Native AOT deployments, prefer `Lazy`:
+
+```csharp
+options.CachingMode = CachingMode.Lazy;
+```
+
+## Reducing generated code size
+
+Use `Assemblies` and `Types` to tell the generator exactly which messages and handlers to include. Scanning fewer assemblies produces a smaller generated file and a smaller binary:
+
+```csharp Program.cs
+builder.Services.AddMediator(options =>
+{
+    // Only scan the Application assembly — not every referenced assembly
+    options.Assemblies = [typeof(MyApplicationMarker)];
+
+    // Further narrow to only types assignable to IModuleMarker
+    // options.Types = [typeof(IModuleMarker)];
+
+    options.PipelineBehaviors = [typeof(ValidationBehaviour<,>)];
+    options.CachingMode = CachingMode.Lazy;
+});
+```
+
+## Complete AOT-compatible setup
+
+```csharp Program.cs
+using Mediator;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+var builder = Host.CreateApplicationBuilder(args);
+
+builder.Services.AddMediator(options =>
+{
+    options.Assemblies = [typeof(MyApplicationMarker)];
+    options.PipelineBehaviors =
+    [
+        typeof(ErrorLoggingBehaviour<,>),
+        typeof(MessageValidatorBehaviour<,>),
+    ];
+    options.CachingMode = CachingMode.Lazy;
+});
+
+var app = builder.Build();
+await app.RunAsync();
+```
+
+<Note>
+All values passed to `MediatorOptions` must be compile-time constants or `typeof(...)` expressions. The source generator reads these values during compilation — it cannot evaluate runtime values.
+</Note>
+
+## Publishing an AOT build
+
+Add the `PublishAot` property to your project file:
+
+```xml .csproj
+<PropertyGroup>
+  <PublishAot>true</PublishAot>
+</PropertyGroup>
+```
+
+Then publish:
+
+```bash
+dotnet publish -c Release
+```
+
+The compiler will emit warnings for any remaining AOT-incompatible code in your project or its dependencies. Fix all warnings before deploying.
+
+<CardGroup cols={2}>
+  <Card title="Configuration options" icon="sliders" href="/configuration/mediator-options">
+    Full reference for `MediatorOptions` including `CachingMode`, `Assemblies`, and `Types`
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    How to write `IPipelineBehavior` implementations
+  </Card>
+  <Card title="ASP.NET Core integration" icon="server" href="/guides/aspnet-core">
+    Using Mediator in ASP.NET Core apps
+  </Card>
+  <Card title="Benchmarks" icon="chart-bar" href="/reference/benchmarks">
+    Cold-start and throughput benchmarks across lifetimes
+  </Card>
+</CardGroup>

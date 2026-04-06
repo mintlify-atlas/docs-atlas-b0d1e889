@@ -1,0 +1,328 @@
+---
+title: "ASP.NET Core integration"
+description: "Use Mediator in ASP.NET Core apps with controllers, minimal APIs, pipeline behaviors, and OpenTelemetry."
+---
+
+Mediator integrates naturally with ASP.NET Core. Because the source generator produces a standard `IServiceCollection` extension method, setup is a single line in `Program.cs`, and your handlers are registered automatically.
+
+## Setup
+
+Install the packages in your web project:
+
+<CodeGroup>
+
+```bash dotnet CLI
+dotnet add package Mediator.SourceGenerator --version 3.0.*
+dotnet add package Mediator.Abstractions --version 3.0.*
+```
+
+```xml .csproj
+<PackageReference Include="Mediator.SourceGenerator" Version="3.0.*">
+  <PrivateAssets>all</PrivateAssets>
+  <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+</PackageReference>
+<PackageReference Include="Mediator.Abstractions" Version="3.0.*" />
+```
+
+</CodeGroup>
+
+Then call `AddMediator` in `Program.cs`:
+
+```csharp Program.cs
+using Mediator;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddMediator(
+    (MediatorOptions options) =>
+    {
+        options.Assemblies = [typeof(GetWeatherForecasts)];
+    }
+);
+
+var app = builder.Build();
+app.MapControllers();
+app.Run();
+```
+
+<Note>
+Install `Mediator.SourceGenerator` only in your entry-point project. Installing it in multiple projects within the same deployment artifact causes errors. Add `Mediator.Abstractions` to any class library that defines messages or handlers.
+</Note>
+
+## Injecting the mediator
+
+Three interfaces are available. Use whichever is the narrowest fit for the consuming type:
+
+| Interface | Use when |
+|---|---|
+| `IMediator` | You need both `Send` and `Publish` in the same class |
+| `ISender` | You only send requests (controllers, endpoints) |
+| `IPublisher` | You only publish notifications |
+
+## Minimal API endpoints
+
+Inject `IMediator` (or `ISender`) directly as a lambda parameter — ASP.NET Core resolves it from DI automatically:
+
+```csharp TodoApi.cs
+app.MapGet(
+    "/api/todos",
+    async (IMediator mediator, CancellationToken cancellationToken) =>
+    {
+        var todos = await mediator.Send(new GetTodoItems(), cancellationToken);
+        return Results.Ok(todos);
+    }
+);
+
+app.MapPost(
+    "/api/todos",
+    async ([FromBody] AddTodoItemDto dto, IMediator mediator, CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            var response = await mediator.Send(new AddTodoItem(dto.Title, dto.Text), cancellationToken);
+            return Results.Ok(response);
+        }
+        catch (ValidationException ex)
+        {
+            return Results.BadRequest(ex.ValidationError);
+        }
+    }
+);
+```
+
+## Controller injection
+
+Inject `IMediator` through the constructor and delegate to it from each action:
+
+```csharp WeatherForecastController.cs
+using Mediator;
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("[controller]")]
+public class WeatherForecastController : ControllerBase
+{
+    private readonly IMediator _mediator;
+
+    public WeatherForecastController(IMediator mediator)
+    {
+        _mediator = mediator;
+    }
+
+    [HttpGet(Name = "GetWeatherForecast")]
+    public ValueTask<IEnumerable<WeatherForecast>> Get()
+    {
+        return _mediator.Send(new GetWeatherForecasts());
+    }
+}
+```
+
+The message and handler are defined separately:
+
+```csharp WeatherForecasts/GetWeatherForecasts.cs
+using Mediator;
+
+public sealed record GetWeatherForecasts : IQuery<IEnumerable<WeatherForecast>>;
+
+public sealed class GetWeatherForecastsHandler : IQueryHandler<GetWeatherForecasts, IEnumerable<WeatherForecast>>
+{
+    public ValueTask<IEnumerable<WeatherForecast>> Handle(
+        GetWeatherForecasts query,
+        CancellationToken cancellationToken)
+    {
+        var result = Enumerable.Range(1, 5)
+            .Select(index => new WeatherForecast
+            {
+                Date = DateTime.Now.AddDays(index),
+                TemperatureC = Random.Shared.Next(-20, 55),
+            })
+            .ToArray();
+
+        return new ValueTask<IEnumerable<WeatherForecast>>(result);
+    }
+}
+```
+
+## Pipeline behaviors
+
+Pipeline behaviors are the primary mechanism for cross-cutting concerns. Register them via `MediatorOptions.PipelineBehaviors` or directly on the DI container.
+
+### Validation
+
+```csharp Pipeline/MessageValidatorBehaviour.cs
+public sealed class MessageValidatorBehaviour<TMessage, TResponse> : MessagePreProcessor<TMessage, TResponse>
+    where TMessage : IValidate
+{
+    protected override ValueTask Handle(TMessage message, CancellationToken cancellationToken)
+    {
+        if (!message.IsValid(out var validationError))
+            throw new ValidationException(validationError);
+
+        return default;
+    }
+}
+```
+
+### Error logging
+
+```csharp Pipeline/ErrorLoggingBehaviour.cs
+public sealed class ErrorLoggingBehaviour<TMessage, TResponse> : MessageExceptionHandler<TMessage, TResponse>
+    where TMessage : notnull, IMessage
+{
+    private readonly ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> _logger;
+
+    public ErrorLoggingBehaviour(ILogger<ErrorLoggingBehaviour<TMessage, TResponse>> logger)
+    {
+        _logger = logger;
+    }
+
+    protected override ValueTask<ExceptionHandlingResult<TResponse>> Handle(
+        TMessage message,
+        Exception exception,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogError(exception, "Error handling message of type {messageType}", message.GetType().Name);
+        return NotHandled;
+    }
+}
+```
+
+### Registering behaviors
+
+<Tabs>
+  <Tab title="Via MediatorOptions (recommended)">
+    ```csharp Program.cs
+    builder.Services.AddMediator(
+        (MediatorOptions options) =>
+        {
+            options.Assemblies = [typeof(AddTodoItem)];
+            options.PipelineBehaviors =
+            [
+                typeof(ErrorLoggingBehaviour<,>),
+                typeof(MessageValidatorBehaviour<,>),
+            ];
+        }
+    );
+    ```
+  </Tab>
+  <Tab title="Via DI registration">
+    ```csharp ServiceCollectionExtensions.cs
+    services.AddMediator(
+        (MediatorOptions options) =>
+        {
+            options.Assemblies = [typeof(AddTodoItem)];
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+        }
+    );
+
+    // Registering via the DI container also works,
+    // but is not compatible with Native AOT — use MediatorOptions instead for AOT.
+    services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(ErrorLoggingBehaviour<,>));
+    services.AddSingleton(typeof(IPipelineBehavior<,>), typeof(MessageValidatorBehaviour<,>));
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+Ordering matters. Behaviors listed first in `PipelineBehaviors` wrap the outer layer of the pipeline. Put error logging before validation so that validation exceptions are also logged.
+</Tip>
+
+## Clean architecture
+
+In a clean architecture setup, install `Mediator.SourceGenerator` only in the outermost API project and `Mediator.Abstractions` in every project that defines messages or handlers. Call `AddMediator` from an `AddApplication()` extension method in your Application layer:
+
+```csharp AspNetCoreSample.Application/ServiceCollectionExtensions.cs
+public static IServiceCollection AddApplication(this IServiceCollection services)
+{
+    services.AddMediator(
+        (MediatorOptions options) =>
+        {
+            options.Assemblies = [typeof(AddTodoItem)];
+            options.ServiceLifetime = ServiceLifetime.Scoped;
+            options.Telemetry.EnableMetrics = true;
+            options.Telemetry.EnableTracing = true;
+        }
+    );
+    return services
+        .AddSingleton(typeof(IPipelineBehavior<,>), typeof(ErrorLoggingBehaviour<,>))
+        .AddSingleton(typeof(IPipelineBehavior<,>), typeof(MessageValidatorBehaviour<,>));
+}
+```
+
+<Note>
+For Native AOT compatibility, move the pipeline behavior registrations into `options.PipelineBehaviors` instead of using `services.AddSingleton(typeof(IPipelineBehavior<,>), ...)`. See the [Native AOT guide](/guides/native-aot) for details.
+</Note>
+
+```csharp Program.cs
+builder.Services.AddApplication();
+builder.Services.AddInfrastructure();
+```
+
+Mediator acts as the boundary between the API layer (HTTP concerns) and the Application layer (business logic). Controllers and endpoints never touch repositories or services directly — they send a message and await the result.
+
+## Telemetry with OpenTelemetry
+
+Enable built-in tracing and metrics in `MediatorOptions`, then wire the `ActivitySource` and `Meter` into the OpenTelemetry SDK:
+
+```csharp Program.cs
+builder.Services.AddMediator(
+    (MediatorOptions options) =>
+    {
+        options.Assemblies = [typeof(GetWeatherForecasts)];
+        options.Telemetry.EnableMetrics = true;
+        options.Telemetry.EnableTracing = true;
+    }
+);
+
+builder.Services
+    .AddOpenTelemetry()
+    .ConfigureResource(resource => resource.AddService("MyService"))
+    .WithMetrics(metrics =>
+        metrics
+            .AddAspNetCoreInstrumentation()
+            .AddMeter(Mediator.Mediator.MeterName)
+            .AddOtlpExporter()
+    )
+    .WithTracing(tracing =>
+        tracing
+            .SetSampler(new AlwaysOnSampler())
+            .AddAspNetCoreInstrumentation()
+            .AddSource(Mediator.Mediator.ActivitySourceName)
+            .AddOtlpExporter()
+    );
+```
+
+See [Telemetry](/configuration/telemetry) for the full list of emitted metrics, trace attributes, and custom naming options.
+
+## Blazor
+
+Blazor projects may have type visibility conflicts when Mediator-generated types are `public`. Set `GenerateTypesAsInternal = true` to make all generated types `internal`:
+
+```csharp Program.cs
+builder.Services.AddMediator(
+    (MediatorOptions options) =>
+    {
+        options.Assemblies = [typeof(GetWeatherForecasts), typeof(IncrementCounter)];
+        options.GenerateTypesAsInternal = true;
+    }
+);
+```
+
+<Note>
+This is particularly useful in Blazor WebAssembly and Blazor Server projects where the client and server assemblies are compiled separately but share types.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Configuration options" icon="sliders" href="/configuration/mediator-options">
+    Full reference for `MediatorOptions` including service lifetime and namespace
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Pre-processors, post-processors, and exception handlers in depth
+  </Card>
+  <Card title="Telemetry" icon="chart-line" href="/configuration/telemetry">
+    OpenTelemetry metrics and tracing emitted by Mediator
+  </Card>
+  <Card title="CQRS pattern" icon="arrows-split-up-and-left" href="/guides/cqrs-pattern">
+    Structuring commands and queries with Mediator
+  </Card>
+</CardGroup>

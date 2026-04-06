@@ -1,0 +1,165 @@
+---
+title: "Handler types"
+description: "Handler interfaces for every message type — requests, commands, queries, notifications, and streaming variants."
+---
+
+Each message type has a corresponding handler interface. Implement the interface, and the source generator automatically registers your handler with the DI container when `AddMediator()` is called.
+
+## Handler interfaces
+
+| Interface | Message type | Method signature |
+|-----------|-------------|-----------------|
+| `IRequestHandler<TRequest>` | `IRequest` | `ValueTask<Unit> Handle(TRequest, CancellationToken)` |
+| `IRequestHandler<TRequest, TResponse>` | `IRequest<TResponse>` | `ValueTask<TResponse> Handle(TRequest, CancellationToken)` |
+| `ICommandHandler<TCommand>` | `ICommand` | `ValueTask<Unit> Handle(TCommand, CancellationToken)` |
+| `ICommandHandler<TCommand, TResponse>` | `ICommand<TResponse>` | `ValueTask<TResponse> Handle(TCommand, CancellationToken)` |
+| `IQueryHandler<TQuery, TResponse>` | `IQuery<TResponse>` | `ValueTask<TResponse> Handle(TQuery, CancellationToken)` |
+| `INotificationHandler<TNotification>` | `INotification` | `ValueTask Handle(TNotification, CancellationToken)` |
+| `IStreamRequestHandler<TRequest, TResponse>` | `IStreamRequest<TResponse>` | `IAsyncEnumerable<TResponse> Handle(TRequest, CancellationToken)` |
+| `IStreamCommandHandler<TCommand, TResponse>` | `IStreamCommand<TResponse>` | `IAsyncEnumerable<TResponse> Handle(TCommand, CancellationToken)` |
+| `IStreamQueryHandler<TQuery, TResponse>` | `IStreamQuery<TResponse>` | `IAsyncEnumerable<TResponse> Handle(TQuery, CancellationToken)` |
+
+<Note>
+Exactly one handler is required for every request, command, or query. If a handler is missing or if multiple handlers are registered for the same message, the source generator emits a compile-time diagnostic — errors surface at build time, not at runtime.
+</Note>
+
+Notification handlers are different: zero or more handlers can be registered for the same notification type. See [Notifications](/concepts/notifications) for details.
+
+## Auto-registration
+
+The source generator scans your assemblies for classes that implement any handler interface and adds them to the DI container inside the generated `AddMediator` extension method. You don't need to call `services.AddTransient<IRequestHandler<Ping, Pong>, PingHandler>()` yourself.
+
+```csharp
+// This single call registers all discovered handlers automatically
+services.AddMediator(options => options.Assemblies = [typeof(Ping)]);
+```
+
+<Tip>
+Use the `Assemblies` option (or the `Types` option for finer control) to tell the generator which assemblies to scan. When omitted, the generator scans all referenced assemblies.
+</Tip>
+
+## Request handler
+
+```csharp
+public sealed record Ping(Guid Id) : IRequest<Pong>;
+
+public sealed record Pong(Guid Id);
+
+public sealed class PingHandler : IRequestHandler<Ping, Pong>
+{
+    public ValueTask<Pong> Handle(Ping request, CancellationToken cancellationToken)
+    {
+        return new ValueTask<Pong>(new Pong(request.Id));
+    }
+}
+```
+
+For a no-response request, implement `IRequestHandler<TRequest>` (shorthand for `IRequestHandler<TRequest, Unit>`):
+
+```csharp
+public sealed record SendWelcomeEmail(string Email) : IRequest;
+
+public sealed class SendWelcomeEmailHandler : IRequestHandler<SendWelcomeEmail>
+{
+    public ValueTask<Unit> Handle(SendWelcomeEmail request, CancellationToken cancellationToken)
+    {
+        // send the email ...
+        return Unit.ValueTask;
+    }
+}
+```
+
+## Command handler
+
+```csharp
+public sealed record CreateOrder(Guid CustomerId) : ICommand<Guid>;
+
+public sealed class CreateOrderHandler : ICommandHandler<CreateOrder, Guid>
+{
+    public ValueTask<Guid> Handle(CreateOrder command, CancellationToken cancellationToken)
+    {
+        var orderId = Guid.NewGuid();
+        // persist order ...
+        return new ValueTask<Guid>(orderId);
+    }
+}
+```
+
+## Query handler
+
+```csharp
+public sealed record GetOrderById(Guid OrderId) : IQuery<Order>;
+
+public sealed class GetOrderByIdHandler : IQueryHandler<GetOrderById, Order>
+{
+    public ValueTask<Order> Handle(GetOrderById query, CancellationToken cancellationToken)
+    {
+        // fetch from database ...
+        return new ValueTask<Order>(new Order(query.OrderId));
+    }
+}
+```
+
+## Notification handler
+
+Multiple handlers for the same notification are supported. See [Notifications](/concepts/notifications) for publishing, polymorphic dispatch, and open-generic handlers.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId) : INotification;
+
+public sealed class SendConfirmationEmail : INotificationHandler<OrderPlaced>
+{
+    public ValueTask Handle(OrderPlaced notification, CancellationToken cancellationToken)
+    {
+        // send email ...
+        return default;
+    }
+}
+
+public sealed class UpdateInventory : INotificationHandler<OrderPlaced>
+{
+    public ValueTask Handle(OrderPlaced notification, CancellationToken cancellationToken)
+    {
+        // adjust stock ...
+        return default;
+    }
+}
+```
+
+## Streaming handlers
+
+Streaming handlers use `async IAsyncEnumerable<TResponse>` with `yield return`. See [Streaming](/concepts/streaming) for a complete example.
+
+```csharp
+public sealed record StreamPing(Guid Id) : IStreamRequest<Pong>;
+
+public sealed class StreamPingHandler : IStreamRequestHandler<StreamPing, Pong>
+{
+    public async IAsyncEnumerable<Pong> Handle(
+        StreamPing request,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            await Task.Delay(1000, cancellationToken);
+            yield return new Pong(request.Id);
+        }
+    }
+}
+```
+
+<CardGroup cols={2}>
+  <Card title="Message types" icon="tag" href="/concepts/message-types">
+    The full taxonomy of request, command, query, and notification types
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Wrap handler dispatch with cross-cutting logic
+  </Card>
+  <Card title="Notifications" icon="bell" href="/concepts/notifications">
+    Multiple handlers for the same event
+  </Card>
+  <Card title="Streaming" icon="wave-square" href="/concepts/streaming">
+    Return results incrementally with IAsyncEnumerable
+  </Card>
+</CardGroup>

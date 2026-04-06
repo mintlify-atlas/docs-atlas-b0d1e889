@@ -1,0 +1,166 @@
+---
+title: "Telemetry"
+description: "Emit OpenTelemetry-compatible metrics and distributed traces from the generated Mediator implementation using BCL APIs."
+---
+
+Mediator can emit telemetry for every message operation — requests, commands, queries, stream messages, and notifications — using standard BCL APIs: `System.Diagnostics.Metrics` and `System.Diagnostics.ActivitySource`. Both are opt-in and disabled by default.
+
+## Enabling telemetry
+
+<Tabs>
+  <Tab title="AddMediator delegate">
+    ```csharp
+    services.AddMediator((MediatorOptions options) =>
+    {
+        options.Telemetry.EnableMetrics = true;
+        options.Telemetry.EnableTracing = true;
+        options.Telemetry.MeterName = "<optional-custom-name>";
+        options.Telemetry.ActivitySourceName = "<optional-custom-name>";
+    });
+    ```
+  </Tab>
+  <Tab title="Assembly attribute">
+    ```csharp
+    [assembly: MediatorOptions(
+        TelemetryEnableMetrics = true,
+        TelemetryEnableTracing = true,
+        TelemetryMeterName = "<optional-custom-name>",
+        TelemetryActivitySourceName = "<optional-custom-name>"
+    )]
+    ```
+  </Tab>
+</Tabs>
+
+## Telemetry options
+
+| Option | Delegate property | Attribute property | Default |
+|---|---|---|---|
+| Enable metrics | `Telemetry.EnableMetrics` | `TelemetryEnableMetrics` | `false` |
+| Meter name | `Telemetry.MeterName` | `TelemetryMeterName` | derived from generated type |
+| Enable tracing | `Telemetry.EnableTracing` | `TelemetryEnableTracing` | `false` |
+| Activity source name | `Telemetry.ActivitySourceName` | `TelemetryActivitySourceName` | derived from generated type |
+| Histogram buckets | `Telemetry.HistogramBuckets` | *(not available)* | SDK defaults |
+
+<Note>
+  `HistogramBuckets` is only configurable through `MediatorOptions` in the `AddMediator` delegate. It cannot be set via the assembly attribute.
+</Note>
+
+<Note>
+  Metrics require .NET 8+. Tracing requires `System.Diagnostics.DiagnosticSource` to be available in the target compilation.
+</Note>
+
+## Metrics
+
+When `EnableMetrics` is `true`, Mediator emits a single histogram:
+
+| Metric | Type | Unit | Description |
+|---|---|---|---|
+| `messaging.process.duration` | `Histogram<double>` | `s` (seconds) | Duration of each message operation |
+
+All metric data points include the [common attributes](#common-attributes) listed below.
+
+## Traces
+
+When `EnableTracing` is `true`, Mediator creates one `Activity` per message operation with kind `Consumer`. The activity name follows the OpenTelemetry messaging convention:
+
+```
+<messaging.operation.name> <messaging.destination.name>
+```
+
+For example: `send GetWeatherForecasts`
+
+### Operation names
+
+| `messaging.operation.name` | Message types |
+|---|---|
+| `send` | Request, command, query |
+| `createstream` | Stream request, stream command, stream query |
+| `publish` | Notification |
+
+The `messaging.operation.type` attribute is always `process`.
+
+## Common attributes
+
+Every metric data point and trace span includes these attributes, following [OpenTelemetry semantic conventions for messaging](https://opentelemetry.io/docs/specs/semconv/messaging/):
+
+| Attribute | Value |
+|---|---|
+| `messaging.system` | `mediator` |
+| `messaging.destination.name` | The message type name (e.g., `GetWeatherForecasts`) |
+| `messaging.operation.type` | `process` |
+| `messaging.mediator.message.kind` | `command`, `query`, `request`, `streamcommand`, `streamquery`, `streamrequest`, or `notification` |
+| `error.type` | Full exception type name — only present when the operation throws |
+
+## Wiring with the OpenTelemetry SDK
+
+Mediator does not configure the OpenTelemetry SDK automatically. You must subscribe to the `Meter` and `ActivitySource` in your application setup:
+
+```csharp
+builder.Services
+    .AddOpenTelemetry()
+    .WithMetrics(metrics => metrics.AddMeter(Mediator.Mediator.MeterName))
+    .WithTracing(tracing => tracing.AddSource(Mediator.Mediator.ActivitySourceName));
+```
+
+### Full ASP.NET Core example
+
+The following is taken from the [ASP.NET Core sample](https://github.com/martinothamar/Mediator/tree/main/samples/apps/ASPNET_Core):
+
+```csharp
+using ASPNETCore.WeatherForecasts;
+using Mediator;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
+const string serviceName = "ASPNET_Core";
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddMediator(
+    (MediatorOptions options) =>
+    {
+        options.Assemblies = [typeof(GetWeatherForecasts)];
+        options.Telemetry.EnableMetrics = true;
+        options.Telemetry.EnableTracing = true;
+    }
+);
+
+builder
+    .Services.AddOpenTelemetry()
+    .ConfigureResource(resource => resource.AddService(serviceName))
+    .WithMetrics(metrics =>
+        metrics
+            .AddAspNetCoreInstrumentation()
+            .AddMeter(Mediator.Mediator.MeterName)
+            .AddOtlpExporter(
+                (_, metricReaderOptions) =>
+                    metricReaderOptions.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = 10_000
+            )
+    )
+    .WithTracing(tracing =>
+        tracing
+            .SetSampler(new AlwaysOnSampler())
+            .AddAspNetCoreInstrumentation()
+            .AddSource(Mediator.Mediator.ActivitySourceName)
+            .AddOtlpExporter()
+    );
+```
+
+<Note>
+  The example above uses `Mediator.Mediator.MeterName` and `Mediator.Mediator.ActivitySourceName` — static properties on the generated concrete mediator class. If you configured a custom `Namespace`, replace `Mediator.Mediator` with `YourNamespace.Mediator`.
+</Note>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Mediator options" icon="sliders" href="/configuration/mediator-options">
+    Full reference for all telemetry configuration options
+  </Card>
+  <Card title="ASP.NET Core guide" icon="server" href="/guides/aspnet-core">
+    Complete ASP.NET Core integration including OpenTelemetry setup
+  </Card>
+  <Card title="Benchmarks" icon="gauge-high" href="/reference/benchmarks">
+    Performance data showing the overhead of telemetry instrumentation
+  </Card>
+</CardGroup>

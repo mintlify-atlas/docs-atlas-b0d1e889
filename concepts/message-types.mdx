@@ -1,0 +1,102 @@
+---
+title: "Message types"
+description: "A complete taxonomy of message types in Mediator — requests, commands, queries, notifications, and their streaming variants."
+---
+
+Mediator organizes messages into three top-level categories:
+
+- **Requests** (including commands and queries as semantic subtypes) — sent to exactly one handler and return a response
+- **Notifications** — published to zero or more handlers, no return value
+- **Stream variants** — return `IAsyncEnumerable<TResponse>` instead of a single `ValueTask<TResponse>`
+
+## Interface hierarchy
+
+| Interface | Kind | Description |
+|-----------|------|-------------|
+| `IMessage` | Marker | Root marker interface for all non-streaming messages |
+| `IStreamMessage` | Marker | Root marker interface for all streaming messages |
+| `IBaseRequest` | Marker | Marker for request messages |
+| `IRequest` | Request | No-response request (`ValueTask<Unit>`) |
+| `IRequest<TResponse>` | Request | Request with a typed response (`ValueTask<TResponse>`) |
+| `IStreamRequest<TResponse>` | Stream | Streaming request (`IAsyncEnumerable<TResponse>`) |
+| `IBaseCommand` | Marker | Marker for command messages |
+| `ICommand` | Command | No-response command (`ValueTask<Unit>`) |
+| `ICommand<TResponse>` | Command | Command with a typed response (`ValueTask<TResponse>`) |
+| `IStreamCommand<TResponse>` | Stream | Streaming command (`IAsyncEnumerable<TResponse>`) |
+| `IBaseQuery` | Marker | Marker for query messages |
+| `IQuery<TResponse>` | Query | Query with a typed response (`ValueTask<TResponse>`) |
+| `IStreamQuery<TResponse>` | Stream | Streaming query (`IAsyncEnumerable<TResponse>`) |
+| `INotification` | Notification | Published to all registered handlers, no return value |
+
+## Requests, commands, and queries
+
+`IRequest`, `ICommand`, and `IQuery` are functionally equivalent — they all route to exactly one handler and return a response. The distinction is semantic, and most useful when you follow the [CQRS pattern](/guides/cqrs-pattern): commands mutate state and queries read it.
+
+```csharp
+// A request — general-purpose, no CQRS distinction
+public sealed record Ping(Guid Id) : IRequest<Pong>;
+
+// A command — signals a write/mutation operation
+public sealed record CreateOrder(Guid CustomerId, IReadOnlyList<LineItem> Items) : ICommand<OrderId>;
+
+// A command with no return value — uses Unit as the response type
+public sealed record DeleteAccount(Guid UserId) : ICommand;
+
+// A query — signals a read-only operation
+public sealed record GetOrderById(Guid OrderId) : IQuery<Order>;
+```
+
+<Note>
+`ICommand` is shorthand for `ICommand<Unit>` and `IRequest` is shorthand for `IRequest<Unit>`. Use the no-type-parameter variant when your message has no meaningful return value. `Unit` is a valuetype singleton that represents an empty response — similar to `void` but compatible with `ValueTask<TResponse>`.
+</Note>
+
+## Notifications
+
+Notifications implement publish-subscribe. Publishing a notification invokes every registered handler — zero, one, or many.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId, Guid CustomerId) : INotification;
+```
+
+See [Notifications](/concepts/notifications) for full details on publishing and handler dispatch.
+
+## Streaming messages
+
+Streaming messages return `IAsyncEnumerable<TResponse>`, letting you yield results incrementally. All three request flavors have streaming equivalents:
+
+```csharp
+// Streaming request
+public sealed record StreamPing(Guid Id) : IStreamRequest<Pong>;
+
+// Streaming command
+public sealed record ExportOrders(DateTimeOffset Since) : IStreamCommand<OrderRow>;
+
+// Streaming query
+public sealed record GetProductCatalog() : IStreamQuery<Product>;
+```
+
+Consume them with `mediator.CreateStream(...)` and `await foreach`:
+
+```csharp
+await foreach (var product in mediator.CreateStream(new GetProductCatalog(), cancellationToken))
+{
+    Console.WriteLine(product.Name);
+}
+```
+
+See [Streaming](/concepts/streaming) for handler implementation and pipeline behavior details.
+
+<CardGroup cols={2}>
+  <Card title="Handler types" icon="bolt" href="/concepts/handler-types">
+    Implement handlers for each message type
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Apply cross-cutting logic around message dispatch
+  </Card>
+  <Card title="Notifications" icon="bell" href="/concepts/notifications">
+    Publish events to multiple handlers
+  </Card>
+  <Card title="Streaming" icon="wave-square" href="/concepts/streaming">
+    Return results incrementally with IAsyncEnumerable
+  </Card>
+</CardGroup>

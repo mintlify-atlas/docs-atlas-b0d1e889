@@ -1,0 +1,197 @@
+---
+title: "CQRS pattern"
+description: "Implement Command Query Responsibility Segregation using Mediator's distinct ICommand and IQuery types."
+---
+
+Command Query Responsibility Segregation (CQRS) separates operations that mutate state (**commands**) from operations that read state (**queries**). Keeping the two distinct makes it easier to apply different validation rules, caching strategies, and service lifetimes to each direction.
+
+Mediator supports CQRS natively with dedicated `ICommand<TResponse>` and `IQuery<TResponse>` types. These are functionally equivalent to `IRequest<TResponse>` — the distinction is semantic, helping you enforce architectural boundaries.
+
+## Message types
+
+| Interface | Direction | Return |
+|---|---|---|
+| `ICommand` | Write | `ValueTask<Unit>` |
+| `ICommand<TResponse>` | Write | `ValueTask<TResponse>` |
+| `IQuery<TResponse>` | Read | `ValueTask<TResponse>` |
+| `IStreamCommand<TResponse>` | Write (streaming) | `IAsyncEnumerable<TResponse>` |
+| `IStreamQuery<TResponse>` | Read (streaming) | `IAsyncEnumerable<TResponse>` |
+
+Marker interfaces `IBaseCommand` and `IBaseQuery` let you constrain pipeline behaviors to a single direction without touching the concrete types.
+
+## A complete CQRS example
+
+### The domain
+
+```csharp Domain/TodoItem.cs
+public sealed record TodoItem(Guid Id, string Title, string Text, bool Done);
+```
+
+### A command
+
+Commands mutate state and return the created or updated entity:
+
+```csharp Application/Todos/AddTodoItem.cs
+using Mediator;
+
+public sealed record AddTodoItem(string Title, string Text) : ICommand<TodoItem>;
+
+public sealed class TodoItemCommandHandler : ICommandHandler<AddTodoItem, TodoItem>
+{
+    private readonly ITodoItemRepository _repository;
+
+    public TodoItemCommandHandler(ITodoItemRepository repository)
+    {
+        _repository = repository;
+    }
+
+    public async ValueTask<TodoItem> Handle(AddTodoItem command, CancellationToken cancellationToken)
+    {
+        var item = new TodoItem(Guid.NewGuid(), command.Title, command.Text, false);
+        await _repository.AddItem(item, cancellationToken);
+        return item;
+    }
+}
+```
+
+### A query
+
+Queries read state and never modify it:
+
+```csharp Application/Todos/GetTodoItems.cs
+using Mediator;
+
+public sealed record GetTodoItems() : IQuery<IEnumerable<TodoItem>>;
+
+public sealed class TodoItemQueryHandler : IQueryHandler<GetTodoItems, IEnumerable<TodoItem>>
+{
+    private readonly ITodoItemRepository _repository;
+
+    public TodoItemQueryHandler(ITodoItemRepository repository)
+    {
+        _repository = repository;
+    }
+
+    public ValueTask<IEnumerable<TodoItem>> Handle(GetTodoItems query, CancellationToken cancellationToken) =>
+        _repository.GetItems(cancellationToken);
+}
+```
+
+### Sending both through `IMediator`
+
+```csharp TodoApi.cs
+app.MapGet(
+    "/api/todos",
+    async (IMediator mediator, CancellationToken ct) =>
+    {
+        var todos = await mediator.Send(new GetTodoItems(), ct);
+        return Results.Ok(todos);
+    }
+);
+
+app.MapPost(
+    "/api/todos",
+    async ([FromBody] AddTodoItemDto dto, IMediator mediator, CancellationToken ct) =>
+    {
+        var item = await mediator.Send(new AddTodoItem(dto.Title, dto.Text), ct);
+        return Results.Ok(item);
+    }
+);
+```
+
+## Constraining pipeline behaviors by direction
+
+Open-generic pipeline behaviors can be constrained to commands or queries only using the `IBaseCommand` and `IBaseQuery` marker interfaces.
+
+### Command-only validation
+
+Apply validation only to commands, never to read-only queries:
+
+```csharp Pipeline/CommandValidationBehaviour.cs
+public sealed class CommandValidationBehaviour<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : IBaseCommand // Only applies to ICommand and ICommand<TResponse>
+{
+    public ValueTask<TResponse> Handle(
+        TMessage message,
+        MessageHandlerDelegate<TMessage, TResponse> next,
+        CancellationToken cancellationToken)
+    {
+        // Validate command before executing
+        if (message is IValidate validate && !validate.IsValid(out var error))
+            throw new ValidationException(error);
+
+        return next(message, cancellationToken);
+    }
+}
+```
+
+### Query-only caching
+
+Apply a cache layer to queries without affecting commands:
+
+```csharp Pipeline/QueryCachingBehaviour.cs
+public sealed class QueryCachingBehaviour<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
+    where TMessage : IBaseQuery // Only applies to IQuery<TResponse>
+{
+    private readonly IMemoryCache _cache;
+
+    public QueryCachingBehaviour(IMemoryCache cache)
+    {
+        _cache = cache;
+    }
+
+    public async ValueTask<TResponse> Handle(
+        TMessage message,
+        MessageHandlerDelegate<TMessage, TResponse> next,
+        CancellationToken cancellationToken)
+    {
+        var key = message.GetType().Name;
+        if (_cache.TryGetValue(key, out TResponse? cached) && cached is not null)
+            return cached;
+
+        var response = await next(message, cancellationToken);
+        _cache.Set(key, response, TimeSpan.FromSeconds(30));
+        return response;
+    }
+}
+```
+
+Register both in `MediatorOptions`:
+
+```csharp ServiceCollectionExtensions.cs
+services.AddMediator(options =>
+{
+    options.Assemblies = [typeof(AddTodoItem)];
+    options.PipelineBehaviors =
+    [
+        typeof(CommandValidationBehaviour<,>),
+        typeof(QueryCachingBehaviour<,>),
+    ];
+});
+```
+
+## Benefits of CQRS with Mediator
+
+- **Different validation rules** — commands validate input stricty; queries may have lighter-weight constraints
+- **Different caching strategies** — query results are cacheable; command results are not
+- **Different service lifetimes** — commands that interact with an EF Core `DbContext` may need scoped lifetime; read-only queries may safely use singleton handlers backed by a connection pool
+- **Readability** — a reader of the code immediately knows that a type ending in `Query` will never mutate state
+
+<Note>
+`IRequest<TResponse>`, `ICommand<TResponse>`, and `IQuery<TResponse>` are all functionally identical at runtime. Mediator does not enforce CQRS at the framework level — the distinction is organizational and enforced by your team's conventions and, optionally, by constrained pipeline behaviors.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Message types" icon="envelope" href="/concepts/message-types">
+    Full list of request, command, query, and notification interfaces
+  </Card>
+  <Card title="Handler types" icon="bolt" href="/concepts/handler-types">
+    Corresponding handler interfaces for each message type
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Cross-cutting concerns with `IPipelineBehavior`
+  </Card>
+  <Card title="ASP.NET Core integration" icon="server" href="/guides/aspnet-core">
+    Wiring commands and queries into HTTP endpoints
+  </Card>
+</CardGroup>

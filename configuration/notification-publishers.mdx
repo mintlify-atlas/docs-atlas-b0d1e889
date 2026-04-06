@@ -1,0 +1,138 @@
+---
+title: "Notification publishers"
+description: "Control how notifications are dispatched to their registered handlers using built-in or custom INotificationPublisher implementations."
+---
+
+When you call `IPublisher.Publish<TNotification>`, the generated mediator collects all registered handlers for that notification type and hands them — as a single `NotificationHandlers<TNotification>` collection — to an `INotificationPublisher`. The publisher decides the dispatch strategy: sequential, parallel, fire-and-forget, or anything else you need.
+
+<Note>
+  The publisher is invoked once per `Publish` call with the full set of handlers. It is the publisher's responsibility to invoke each handler and decide what to do with exceptions.
+</Note>
+
+## Built-in publishers
+
+### ForeachAwaitPublisher (default)
+
+Dispatches handlers sequentially, one at a time, using `await` on each. Exceptions from individual handlers are collected and re-thrown as an `AggregateException` after all handlers have been attempted.
+
+The implementation avoids unnecessary overhead in the common cases:
+
+- **Single handler**: calls `handler.Handle(...)` directly — no loop, no state machine
+- **Synchronously completing handlers**: uses `IsCompletedSuccessfully` checks to skip unnecessary `await` machinery for the first several handlers
+- **Array-backed collections**: takes a fast path that avoids boxing and enumerator overhead
+
+```csharp
+options.NotificationPublisherType = typeof(ForeachAwaitPublisher);
+```
+
+This is the right choice when:
+
+- You have a single handler (extremely common)
+- Handler order matters and you want guaranteed sequential execution
+- Handlers frequently complete synchronously
+
+### TaskWhenAllPublisher
+
+Dispatches all handlers concurrently by starting all tasks up-front and then awaiting them. Like `ForeachAwaitPublisher`, it collects exceptions from all handlers and re-throws them as an `AggregateException`.
+
+The implementation is similarly optimized:
+
+- **Single handler**: direct call, no concurrency overhead
+- **Synchronously completing handlers**: skips task allocation for handlers that return `IsCompletedSuccessfully`
+- **Specialized fast paths** for 2, 3, and 4 handlers to avoid array allocation
+
+```csharp
+options.NotificationPublisherType = typeof(TaskWhenAllPublisher);
+```
+
+This is the right choice when:
+
+- You have multiple handlers that perform independent I/O and can run in parallel
+- Latency matters more than throughput for notification dispatch
+
+## Configuring the publisher
+
+<Tabs>
+  <Tab title="AddMediator delegate">
+    ```csharp
+    services.AddMediator((MediatorOptions options) =>
+    {
+        options.NotificationPublisherType = typeof(TaskWhenAllPublisher);
+    });
+    ```
+  </Tab>
+  <Tab title="Assembly attribute">
+    ```csharp
+    [assembly: MediatorOptions(NotificationPublisherType = typeof(TaskWhenAllPublisher))]
+    ```
+  </Tab>
+</Tabs>
+
+## Custom publishers
+
+Implement `INotificationPublisher` to define your own dispatch strategy. The interface has a single method:
+
+```csharp
+public interface INotificationPublisher
+{
+    ValueTask Publish<TNotification>(
+        NotificationHandlers<TNotification> handlers,
+        TNotification notification,
+        CancellationToken cancellationToken
+    )
+        where TNotification : INotification;
+}
+```
+
+`NotificationHandlers<TNotification>` is a struct wrapper around the handler collection. It exposes two convenience methods you should use in performance-sensitive implementations:
+
+- `IsSingleHandler(out handler)` — returns `true` and the handler when exactly one handler is registered; lets you skip loop overhead entirely
+- `IsArray(out handlers)` — returns `true` and the backing array when handlers are stored as a plain array; enables indexed access without boxing
+
+### Example: fire-and-forget publisher
+
+The example below dispatches all handlers in parallel and swallows any exceptions, making the publish call fire-and-forget:
+
+```csharp
+services.AddMediator((MediatorOptions options) =>
+{
+    options.NotificationPublisherType = typeof(FireAndForgetNotificationPublisher);
+});
+
+public sealed class FireAndForgetNotificationPublisher : INotificationPublisher
+{
+    public async ValueTask Publish<TNotification>(
+        NotificationHandlers<TNotification> handlers,
+        TNotification notification,
+        CancellationToken cancellationToken
+    )
+        where TNotification : INotification
+    {
+        try
+        {
+            await Task.WhenAll(handlers.Select(handler => handler.Handle(notification, cancellationToken).AsTask()));
+        }
+        catch (Exception ex)
+        {
+            // Notifications should be fire-and-forget, we just need to log it!
+            // This way we don't have to worry about exceptions bubbling up when publishing notifications
+            Console.Error.WriteLine(ex);
+
+            // NOTE: not necessarily saying this is a good idea!
+        }
+    }
+}
+```
+
+Register the custom publisher type in `NotificationPublisherType` just as you would a built-in one. The mediator resolves it from the DI container, so you can inject dependencies into the constructor.
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Mediator options" icon="sliders" href="/configuration/mediator-options">
+    Full reference for all configuration options including NotificationPublisherType
+  </Card>
+  <Card title="Notifications" icon="bell" href="/concepts/notifications">
+    How to define notification messages and register multiple handlers
+  </Card>
+</CardGroup>

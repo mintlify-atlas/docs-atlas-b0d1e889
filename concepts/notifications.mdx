@@ -1,0 +1,147 @@
+---
+title: "Notifications"
+description: "Publish events to zero or more handlers using the publish-subscribe pattern."
+---
+
+Notifications implement publish-subscribe: you publish one event and every registered handler receives it. Unlike requests, there is no return value and any number of handlers — including zero — can respond.
+
+## Defining a notification
+
+Implement `INotification`:
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId, Guid CustomerId) : INotification;
+```
+
+## Implementing handlers
+
+Implement `INotificationHandler<TNotification>` for each handler. Multiple handlers for the same notification are fully supported — the source generator registers all of them automatically.
+
+```csharp
+public sealed class SendConfirmationEmail : INotificationHandler<OrderPlaced>
+{
+    public ValueTask Handle(OrderPlaced notification, CancellationToken cancellationToken)
+    {
+        // send confirmation email ...
+        return default;
+    }
+}
+
+public sealed class UpdateInventory : INotificationHandler<OrderPlaced>
+{
+    public ValueTask Handle(OrderPlaced notification, CancellationToken cancellationToken)
+    {
+        // adjust stock levels ...
+        return default;
+    }
+}
+```
+
+## Publishing
+
+Call `Publish` on `IMediator` or `IPublisher`:
+
+```csharp
+await mediator.Publish(new OrderPlaced(orderId, customerId), cancellationToken);
+```
+
+<Tip>
+Inject `IPublisher` instead of `IMediator` when a class only needs to publish notifications. It's a narrower interface that communicates intent more clearly.
+</Tip>
+
+## Polymorphic dispatch
+
+A handler typed to a base notification interface receives every notification that is assignable to it. The example below counts all notifications and tracks errors:
+
+```csharp
+public sealed class StatsNotificationHandler : INotificationHandler<INotification>
+{
+    private long _messageCount;
+    private long _messageErrorCount;
+
+    public (long MessageCount, long MessageErrorCount) Stats => (_messageCount, _messageErrorCount);
+
+    public ValueTask Handle(INotification notification, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _messageCount);
+        if (notification is ErrorMessage)
+            Interlocked.Increment(ref _messageErrorCount);
+        return default;
+    }
+}
+```
+
+<Warning>
+Polymorphic dispatch does not work with `struct` notifications. Only reference-type notifications are matched by base-interface handlers.
+</Warning>
+
+## Open-generic handlers
+
+You can write a single handler that is registered for every notification type using open generics:
+
+```csharp
+public sealed class GenericNotificationHandler<TNotification> : INotificationHandler<TNotification>
+    where TNotification : INotification
+{
+    public ValueTask Handle(TNotification notification, CancellationToken cancellationToken)
+    {
+        // called for every notification type
+        return default;
+    }
+}
+```
+
+The source generator discovers open-generic handlers and registers them as open constrained types automatically.
+
+## Notification publishers
+
+The default publisher (`ForeachAwaitPublisher`) dispatches handlers one at a time in order. `TaskWhenAllPublisher` dispatches in parallel. You can also implement `INotificationPublisher` to define your own dispatch strategy:
+
+```csharp
+public sealed class FireAndForgetNotificationPublisher : INotificationPublisher
+{
+    public async ValueTask Publish<TNotification>(
+        NotificationHandlers<TNotification> handlers,
+        TNotification notification,
+        CancellationToken cancellationToken
+    )
+        where TNotification : INotification
+    {
+        try
+        {
+            await Task.WhenAll(handlers.Select(handler => handler.Handle(notification, cancellationToken).AsTask()));
+        }
+        catch (Exception ex)
+        {
+            // Log and swallow — notifications are fire-and-forget in this example
+            Console.Error.WriteLine(ex);
+        }
+    }
+}
+```
+
+Configure the publisher in `AddMediator`:
+
+```csharp
+services.AddMediator(options =>
+{
+    options.NotificationPublisherType = typeof(FireAndForgetNotificationPublisher);
+});
+```
+
+See [Notification publishers](/configuration/notification-publishers) for a full comparison of the built-in options.
+
+<CardGroup cols={2}>
+  <Card title="Message types" icon="tag" href="/concepts/message-types">
+    The full taxonomy of message types including INotification
+  </Card>
+  <Card title="Handler types" icon="bolt" href="/concepts/handler-types">
+    How notification handlers are auto-registered
+  </Card>
+  <Card title="Notification publishers" icon="paper-plane" href="/configuration/notification-publishers">
+    ForeachAwaitPublisher, TaskWhenAllPublisher, and custom publishers
+  </Card>
+  <Card title="Pipeline behaviors" icon="filter" href="/concepts/pipeline-behaviors">
+    Apply cross-cutting logic around message dispatch
+  </Card>
+</CardGroup>
